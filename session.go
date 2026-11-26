@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -26,4 +30,46 @@ func writeSessionFiles(pid, host, token string, expiry time.Time) (string, error
 		return "", fmt.Errorf("cannot write the expiry file: %w", err)
 	}
 	return grant, nil
+}
+
+// killRefresher SIGTERMs the Session's Refresher — the same signal and
+// guards the restart path uses. Best-effort: a missing pid file, a stale
+// or dead pid, or a racing kill is silent.
+func killRefresher(pid string) {
+	if old, err := readPid(filepath.Join(sessionDir(pid), "refresher.pid")); err == nil &&
+		old > 1 && old != os.Getpid() && pidAlive(old) {
+		_ = syscall.Kill(old, syscall.SIGTERM)
+	}
+}
+
+// revokeSessionToken revokes the Session token with the token itself as
+// the credential: the first *.token file in the Session dir, whose name
+// carries the Host, so the stop needs no repo. Best-effort by contract:
+// no token file skips silently, a failed revoke is one stderr line, and
+// the cleanup continues either way.
+func revokeSessionToken(pid string, stderr io.Writer) {
+	matches, _ := filepath.Glob(filepath.Join(sessionDir(pid), "*.token"))
+	var tokenFile string
+	for _, m := range matches {
+		if info, err := os.Stat(m); err == nil && info.Mode().IsRegular() {
+			tokenFile = m
+			break
+		}
+	}
+	if tokenFile == "" {
+		return // no token file — nothing to revoke
+	}
+	host := strings.TrimSuffix(filepath.Base(tokenFile), ".token")
+	if _, open := forges[host]; !open {
+		fmt.Fprintf(stderr, "token: session-stop — no forge for Host %s, skipping the revoke\n", host)
+		return
+	}
+	data, err := os.ReadFile(tokenFile)
+	if err == nil {
+		token, _, _ := strings.Cut(string(data), "\n") // the first line, as the shell reads it
+		err = mintForge.Revoke(context.Background(), host, token)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "token: session-stop — revoke for %s failed, the session dir is deleted anyway\n", host)
+	}
 }

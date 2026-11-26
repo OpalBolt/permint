@@ -237,7 +237,9 @@ func sessionStop(pid string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "token: session-stop — no session for pid %s, nothing to clean\n", pid)
 		return 0
 	}
-	// slices 05/06 stop here: kill the Refresher, revoke, remove the dir.
+	killRefresher(pid)              // best-effort: a stale pid file is silent
+	revokeSessionToken(pid, stderr) // best-effort: one line on a failed revoke
+	_ = os.RemoveAll(sessionDir(pid))
 	return 0
 }
 
