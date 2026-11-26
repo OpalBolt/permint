@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -105,7 +106,7 @@ func newRoot() *cobra.Command {
 		Short: "open the Gate, mint, and print the one Grant path",
 		Args:  usageArgs(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return finish(sessionStart(args[0], args[1], cmd.ErrOrStderr()))
+			return finish(sessionStart(args[0], args[1], cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	})
 	root.AddCommand(&cobra.Command{
@@ -155,15 +156,24 @@ func isPid(pid string) bool {
 	return true
 }
 
+// mintVault is the one Vault per process: session-start mints once and
+// the Refresher is its own process. mintForge is the Forge it mints
+// through; tests swap baseURL for an httptest server.
+var (
+	mintVault Vault
+	mintForge = &githubForge{vault: &mintVault}
+)
+
 // sessionStart is the launch path: the pid guard, the Gate, the runtime
 // layout, then the Mint. Every closed path is one stderr line and a
-// tokenless launch — exit 0, nothing on stdout, no Bitwarden.
-func sessionStart(pid, repo string, stderr io.Writer) int {
+// tokenless launch — exit 0, nothing on stdout, no Bitwarden. A passed
+// Gate that cannot mint is one stderr line and exit 1.
+func sessionStart(pid, repo string, stdout, stderr io.Writer) int {
 	if !isPid(pid) {
 		fmt.Fprintf(stderr, "token: session-start — pid %s is not a pid\n", pid)
 		return 0
 	}
-	_, reason, open := gate(repo) // the Host feeds slice 02's Mint
+	host, reason, open := gate(repo)
 	if !open {
 		fmt.Fprintf(stderr, "token: gate closed — %s\n", reason)
 		return 0
@@ -171,8 +181,17 @@ func sessionStart(pid, repo string, stderr io.Writer) int {
 	if !createRuntime(pid, stderr) {
 		return 0
 	}
-	// slice 02 (vault/cache) mints for the Host here, writes the session
-	// files under the runtime dir, and prints the Grant on stdout.
+	token, expiry, err := mintForge.Mint(context.Background(), host)
+	if err != nil {
+		fmt.Fprintf(stderr, "token: mint failed — %s\n", err)
+		return 1
+	}
+	grant, err := writeSessionFiles(pid, host, token, expiry)
+	if err != nil {
+		fmt.Fprintf(stderr, "token: mint failed — %s\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, grant)
 	return 0
 }
 

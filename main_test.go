@@ -1,11 +1,14 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSessionStopClosed(t *testing.T) {
@@ -112,4 +115,138 @@ func TestRefresherShape(t *testing.T) {
 	}
 	code, stdout, stderr = runCLI(t, "_refresher", "4242x", "/tmp/repo", "9999999999")
 	assertOneLine(t, code, 0, stdout, stderr, "token: _refresher — pid 4242x is not a pid")
+}
+
+// mintBody is the fake GitHub's mint response for expiry.
+func mintBody(exp time.Time) string {
+	return fmt.Sprintf(`{"token":"lgh-token","expires_at":%q}`, exp.Format(time.RFC3339))
+}
+
+// setForgeBase points the process Forge at an httptest URL for the test
+// and restores it afterwards.
+func setForgeBase(t *testing.T, url string) {
+	t.Helper()
+	saved := mintForge.baseURL
+	mintForge.baseURL = url
+	t.Cleanup(func() { mintForge.baseURL = saved })
+}
+
+// Happy path: gate open, fake bw, httptest forge — the Grant is one
+// absolute path on stdout, stderr empty, exit 0, and the token file is
+// one line at 0600 with the Expiry file beside it.
+func TestSessionStartMintsGrant(t *testing.T) {
+	exp := time.Now().Add(time.Hour).Truncate(time.Second).UTC()
+	srv, got := mintServer(t, http.StatusCreated, mintBody(exp))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	rt := os.Getenv("XDG_RUNTIME_DIR")
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	if code != 0 {
+		t.Errorf("exit = %d, want 0 (stderr %q)", code, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want empty", stderr)
+	}
+	want := filepath.Join(rt, "scm-token", "sessions", "4242", "github.com.token") + "\n"
+	if stdout != want {
+		t.Errorf("stdout = %q, want %q", stdout, want)
+	}
+	grant := strings.TrimSuffix(stdout, "\n")
+	if !filepath.IsAbs(grant) {
+		t.Errorf("grant = %q, want an absolute path", grant)
+	}
+	data, err := os.ReadFile(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "lgh-token\n"; got != want {
+		t.Errorf("token file = %q, want %q", got, want)
+	}
+	if fi, err := os.Stat(grant); err != nil {
+		t.Fatal(err)
+	} else if mode := fi.Mode().Perm(); mode != 0o600 {
+		t.Errorf("token file mode = %o, want 600", mode)
+	}
+	expiryData, err := os.ReadFile(filepath.Join(rt, "scm-token", "sessions", "4242", "expiry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(expiryData), strconv.FormatInt(exp.Unix(), 10)+"\n"; got != want {
+		t.Errorf("expiry file = %q, want %q", got, want)
+	}
+	if len(*got) != 1 {
+		t.Errorf("forge requests = %d, want 1", len(*got))
+	}
+}
+
+// The Cache is shared across mints: two session-starts on the same Host
+// fill it once, so bw runs exactly once across both.
+func TestSessionStartFillsCacheOnce(t *testing.T) {
+	srv, _ := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	callLog, rt := fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+
+	for _, pid := range []string{"4242", "4243"} {
+		if code, _, stderr := runCLI(t, "session-start", pid, repo); code != 0 {
+			t.Fatalf("session-start %s: exit %d (stderr %q)", pid, code, stderr)
+		}
+	}
+	calls := bwCalls(t, callLog)
+	if want := []string{"get item scm-token/github.com"}; len(calls) != len(want) || calls[0] != want[0] {
+		t.Errorf("bw calls = %v, want exactly %v across both mints", calls, want)
+	}
+	for _, pid := range []string{"4242", "4243"} {
+		if _, err := os.Stat(filepath.Join(rt, "scm-token", "sessions", pid, "github.com.token")); err != nil {
+			t.Errorf("pid %s: no token file: %v", pid, err)
+		}
+	}
+}
+
+// A failed mint: one stderr line, no session file written, nothing on
+// stdout, exit 1.
+func TestSessionStartFailedMint(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		setup  func(t *testing.T)
+	}{
+		{"server 500", http.StatusInternalServerError, `{"message":"nope"}`, nil},
+		{"corrupted expiry", http.StatusCreated, `{"token":"t","expires_at":"not-a-timestamp"}`, nil},
+		{"missing expiry", http.StatusCreated, `{"token":"t"}`, nil},
+		{"bw lookup fails", http.StatusCreated, `{"token":"t"}`, func(t *testing.T) { t.Setenv("BW_FAKE_LOOKUP_FAIL", "1") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, got := mintServer(t, tc.status, tc.body)
+			setForgeBase(t, srv.URL)
+			repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+			_, rt := fakeBW(t, mintItem(t))
+			t.Setenv("BW_SESSION", fakeSessionKey)
+			if tc.setup != nil {
+				tc.setup(t)
+			}
+			code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+			if code != 1 {
+				t.Errorf("exit = %d, want 1", code)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want empty", stdout)
+			}
+			if strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, "token: mint failed — ") {
+				t.Errorf("stderr = %q, want one line with the mint-failed prefix", stderr)
+			}
+			if _, err := os.Stat(filepath.Join(rt, "scm-token", "sessions", "4242", "github.com.token")); !os.IsNotExist(err) {
+				t.Errorf("token file written after a failed mint: %v", err)
+			}
+			if tc.name == "bw lookup fails" && len(*got) != 0 {
+				t.Errorf("forge requests = %d, want 0 — the Vault failed first", len(*got))
+			}
+		})
+	}
 }

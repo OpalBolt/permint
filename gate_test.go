@@ -58,6 +58,14 @@ func assertNoBW(t *testing.T, marker string) {
 	}
 }
 
+// assertBW fails the test when the fake bw did not leave its marker.
+func assertBW(t *testing.T, marker string) {
+	t.Helper()
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("bw was not invoked: %v", err)
+	}
+}
+
 // runCLI drives run with args and returns its exit code, stdout, stderr.
 func runCLI(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
@@ -113,35 +121,19 @@ func TestGateClosed(t *testing.T) {
 	}
 }
 
+// spill: slice 03 mints on the open path, so an open Gate no longer
+// exits quietly — it now reaches the Mint and the runtime layout.
 func TestGateOpen(t *testing.T) {
 	marker := bwSentinel(t)
-	xdg := t.TempDir()
-	t.Setenv("XDG_RUNTIME_DIR", xdg)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	for _, origin := range []string{"https://github.com/o/r.git", "git@github.com:o/r.git"} {
 		t.Run(origin, func(t *testing.T) {
 			repo := fixtureRepo(t, "token source: scm-token — a trailing comment is allowed", origin)
 			code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
-			if code != 0 {
-				t.Errorf("exit = %d, want 0", code)
-			}
-			if stdout != "" {
-				t.Errorf("stdout = %q, want empty (the Grant path is slice 02's)", stdout)
-			}
-			if stderr != "" {
-				t.Errorf("stderr = %q, want empty — the Gate is open", stderr)
-			}
-			rt := filepath.Join(xdg, "scm-token")
-			if info, err := os.Stat(rt); err != nil {
-				t.Errorf("no runtime dir: %v", err)
-			} else if info.Mode().Perm() != 0o700 {
-				t.Errorf("runtime dir mode = %o, want 700", info.Mode().Perm())
-			}
-			for _, p := range []string{filepath.Join(rt, "secrets"), filepath.Join(rt, "sessions", "4242")} {
-				if _, err := os.Stat(p); err != nil {
-					t.Errorf("%s missing: %v", p, err)
-				}
-			}
-			assertNoBW(t, marker)
+			// the sentinel bw fails the Mint: a passed Gate touches Bitwarden,
+			// which a closed Gate never does.
+			assertOneLine(t, code, 1, stdout, stderr, "token: mint failed — no BW_SESSION and bw unlock failed")
+			assertBW(t, marker)
 		})
 	}
 }
