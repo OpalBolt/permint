@@ -135,7 +135,7 @@ func newRoot() *cobra.Command {
 		Hidden: true, // internal, absent from the usage text
 		Args:   usageArgs(cobra.ExactArgs(3)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return finish(refresher(args[0], cmd.ErrOrStderr()))
+			return finish(refresher(args[0], args[1], args[2], cmd.ErrOrStderr()))
 		},
 	}
 	root.AddCommand(loop)
@@ -189,6 +189,12 @@ func sessionStart(pid, repo string, stdout, stderr io.Writer) int {
 	grant, err := writeSessionFiles(pid, host, token, expiry)
 	if err != nil {
 		fmt.Fprintf(stderr, "token: mint failed — %s\n", err)
+		return 1
+	}
+	// the detached Refresher goes out after the expiry write, before the
+	// Grant: a spawn failure is one stderr line and a tokenless launch.
+	if err := refresherStart(pid, repo, expiry); err != nil {
+		fmt.Fprintf(stderr, "token: refresher failed to start — %s\n", err)
 		return 1
 	}
 	fmt.Fprintln(stdout, grant)
@@ -278,15 +284,6 @@ func newestSession() (string, bool) {
 		}
 	}
 	return best, best != ""
-}
-
-// refresher is the detached re-mint loop slice 04 owns; this slice only
-// guards the pid so a non-pid never reaches a path.
-func refresher(pid string, stderr io.Writer) int {
-	if !isPid(pid) {
-		fmt.Fprintf(stderr, "token: _refresher — pid %s is not a pid\n", pid)
-	}
-	return 0 // slice 04: sleep to expiry−600s, re-mint, end when the session dir goes
 }
 
 // sessionDir is the session directory for a pid; the pid is already

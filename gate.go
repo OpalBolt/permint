@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,19 +31,31 @@ func gate(repo string) (host, reason string, ok bool) {
 		}
 		return "", fmt.Sprintf("token source '%s' mints nothing", value), false
 	}
-	out, err := exec.Command("git", "-C", repo, "remote", "get-url", "origin").Output()
+	host, err = hostFromRepo(repo)
 	if err != nil {
-		return "", "no origin remote in " + repo, false
-	}
-	url := strings.TrimSpace(string(out))
-	host = hostFromURL(url)
-	if host == "" {
-		return "", "no Host in origin url " + url, false
-	}
-	if _, open := forges[host]; !open {
-		return "", "no forge for Host " + host, false
+		return "", err.Error(), false
 	}
 	return host, "", true
+}
+
+// hostFromRepo derives the Host from the repo's origin remote alone —
+// the token-source line is the Gate's business, checked once at launch,
+// while the Refresher re-runs exactly this on every wake so a remote
+// that changed mid-session is honoured.
+func hostFromRepo(repo string) (string, error) {
+	out, err := exec.Command("git", "-C", repo, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return "", errors.New("no origin remote in " + repo)
+	}
+	url := strings.TrimSpace(string(out))
+	host := hostFromURL(url)
+	if host == "" {
+		return "", errors.New("no Host in origin url " + url)
+	}
+	if _, open := forges[host]; !open {
+		return "", errors.New("no forge for Host " + host)
+	}
+	return host, nil
 }
 
 // tokenSource is the first word after `token source:` on the first

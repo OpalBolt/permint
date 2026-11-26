@@ -107,15 +107,8 @@ func TestRefresherHiddenFromUsage(t *testing.T) {
 	}
 }
 
-func TestRefresherShape(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	code, stdout, stderr := runCLI(t, "_refresher", "4242", "/tmp/repo", "9999999999")
-	if code != 0 || stdout != "" || stderr != "" {
-		t.Errorf("code %d, stdout %q, stderr %q; want all quiet", code, stdout, stderr)
-	}
-	code, stdout, stderr = runCLI(t, "_refresher", "4242x", "/tmp/repo", "9999999999")
-	assertOneLine(t, code, 0, stdout, stderr, "token: _refresher — pid 4242x is not a pid")
-}
+// spill: _refresher is the real wake loop since slice 04 — its shape
+// test moved to refresher_test.go, where the sleep seam keeps it instant.
 
 // mintBody is the fake GitHub's mint response for expiry.
 func mintBody(exp time.Time) string {
@@ -141,9 +134,14 @@ func TestSessionStartMintsGrant(t *testing.T) {
 	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
 	fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
+	// spill: session-start now spawns a Refresher — the sentinel keeps the
+	// spawned test child faithful to the tool, stopRefresher kills it after.
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
 	rt := os.Getenv("XDG_RUNTIME_DIR")
 
 	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	stopRefresher(t, "4242")
 	if code != 0 {
 		t.Errorf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
@@ -190,11 +188,16 @@ func TestSessionStartFillsCacheOnce(t *testing.T) {
 	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
 	callLog, rt := fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
+	// spill: session-start now spawns a Refresher — the sentinel keeps the
+	// spawned test children faithful to the tool, stopRefresher kills them.
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
 
 	for _, pid := range []string{"4242", "4243"} {
 		if code, _, stderr := runCLI(t, "session-start", pid, repo); code != 0 {
 			t.Fatalf("session-start %s: exit %d (stderr %q)", pid, code, stderr)
 		}
+		stopRefresher(t, pid)
 	}
 	calls := bwCalls(t, callLog)
 	if want := []string{"get item scm-token/github.com"}; len(calls) != len(want) || calls[0] != want[0] {
