@@ -36,9 +36,9 @@ func fixtureRepo(t *testing.T, source, origin string) string {
 	return repo
 }
 
-// fakeBW puts a bw first on PATH that leaves a marker and exits 99: any
+// bwSentinel puts a bw first on PATH that leaves a marker and exits 99: any
 // Bitwarden call from a closed path fails the test.
-func fakeBW(t *testing.T) string {
+func bwSentinel(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "bw-ran")
@@ -82,7 +82,7 @@ func assertOneLine(t *testing.T, code, want int, stdout, stderr, line string) {
 }
 
 func TestGateClosed(t *testing.T) {
-	marker := fakeBW(t)
+	marker := bwSentinel(t)
 	cases := []struct {
 		name, source, origin, want string
 	}{
@@ -114,7 +114,7 @@ func TestGateClosed(t *testing.T) {
 }
 
 func TestGateOpen(t *testing.T) {
-	marker := fakeBW(t)
+	marker := bwSentinel(t)
 	xdg := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", xdg)
 	for _, origin := range []string{"https://github.com/o/r.git", "git@github.com:o/r.git"} {
@@ -147,7 +147,7 @@ func TestGateOpen(t *testing.T) {
 }
 
 func TestSessionStartRuntimeDir(t *testing.T) {
-	marker := fakeBW(t)
+	marker := bwSentinel(t)
 	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
 
 	t.Run("unset", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestSessionStartRuntimeDir(t *testing.T) {
 }
 
 func TestSessionStartPidGuard(t *testing.T) {
-	marker := fakeBW(t)
+	marker := bwSentinel(t)
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	for _, pid := range []string{"../../..", "42abc", ""} {
 		t.Run("pid "+strconv.Quote(pid), func(t *testing.T) {

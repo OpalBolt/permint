@@ -9,7 +9,7 @@ import (
 )
 
 func TestSessionStopClosed(t *testing.T) {
-	marker := fakeBW(t)
+	marker := bwSentinel(t)
 
 	t.Run("no runtime dir", func(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", "")
@@ -36,7 +36,7 @@ func TestSessionStopClosed(t *testing.T) {
 }
 
 func TestStatusClosed(t *testing.T) {
-	marker := fakeBW(t)
+	marker := bwSentinel(t)
 
 	t.Run("no runtime dir", func(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", "")
