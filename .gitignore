@@ -3,3 +3,4 @@ hag
 token.sh
 token-selftest.sh
 recipes/
+/scm-token
