@@ -1,0 +1,7 @@
+# Test fixtures hold PEM-shaped fake keys; a real key never would.
+# Convention: every fake key body in a test carries the MIIfake marker.
+useDefault = true
+
+[allowlist]
+description = "fake key fixtures carry the MIIfake marker in the body"
+regexes = ['''MIIfake''']
