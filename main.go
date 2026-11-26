@@ -1,0 +1,278 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run is the testable entry point: cobra hangs off it and its return is
+// the exit code. Usage errors — wrong argument counts, unknown commands —
+// exit 2 with cobra's usage text; closed paths carry their own code.
+func run(args []string, stdout, stderr io.Writer) int {
+	root := newRoot()
+	root.SetArgs(args)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	err := root.Execute()
+	if err == nil {
+		return 0
+	}
+	var usage usageError
+	if errors.As(err, &usage) {
+		fmt.Fprintln(stderr, "Error:", usage.Error())
+		fmt.Fprintln(stdout, usage.cmd.UsageString())
+		return 2
+	}
+	var code exitError
+	if errors.As(err, &code) {
+		return int(code)
+	}
+	fmt.Fprintln(stderr, "Error:", err)
+	return 1
+}
+
+// usageError marks a usage error so run exits 2; cmd is the command whose
+// usage text belongs with it.
+type usageError struct {
+	cmd *cobra.Command
+	err error
+}
+
+func (e usageError) Error() string { return e.err.Error() }
+
+// exitError is a closed path's exit code; its one line is already on
+// stderr, so run returns the code without printing.
+type exitError int
+
+func (e exitError) Error() string { return fmt.Sprintf("exit %d", int(e)) }
+
+// finish turns a command body's exit code into cobra's error.
+func finish(code int) error {
+	if code == 0 {
+		return nil
+	}
+	return exitError(code)
+}
+
+// usageArgs wraps a cobra positional check so a wrong argument count is a
+// usage error, not a runtime one.
+func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := check(cmd, args); err != nil {
+			return usageError{cmd: cmd, err: err}
+		}
+		return nil
+	}
+}
+
+func newRoot() *cobra.Command {
+	root := &cobra.Command{
+		Use:   "scm-token",
+		Short: "Mint one short-lived, scoped GitHub Session token per agent launch",
+		// run owns the printing and the exit codes.
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		// explicit Args: without it cobra's legacyArgs answers unknown
+		// commands with an untyped error that would exit 1, not 2.
+		Args: usageArgs(cobra.ArbitraryArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return usageError{cmd: cmd, err: errors.New(`unknown command for "scm-token"`)}
+			}
+			return usageError{cmd: cmd, err: fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())}
+		},
+	}
+	// unknown words are usage errors, as in the shell: no completion or
+	// help command of cobra's own.
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.SetHelpCommand(&cobra.Command{Use: "no-help", Hidden: true})
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return usageError{cmd: cmd, err: err}
+	})
+
+	root.AddCommand(&cobra.Command{
+		Use:   "session-start <pid> <repo-dir>",
+		Short: "open the Gate, mint, and print the one Grant path",
+		Args:  usageArgs(cobra.ExactArgs(2)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return finish(sessionStart(args[0], args[1], cmd.ErrOrStderr()))
+		},
+	})
+	root.AddCommand(&cobra.Command{
+		Use:   "session-stop <pid>",
+		Short: "stop the Session: kill the Refresher, revoke, clean up",
+		Args:  usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return finish(sessionStop(args[0], cmd.ErrOrStderr()))
+		},
+	})
+	root.AddCommand(&cobra.Command{
+		Use:   "status [<pid>]",
+		Short: "report the newest Session or one pid's, never a token value",
+		Args:  usageArgs(cobra.RangeArgs(0, 1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			pid := ""
+			if len(args) > 0 {
+				pid = args[0]
+			}
+			return finish(sessionStatus(pid, cmd.ErrOrStderr()))
+		},
+	})
+	loop := &cobra.Command{
+		Use:    "_refresher <pid> <repo-dir> <expiry>",
+		Short:  "the detached re-mint loop, spawned by session-start",
+		Hidden: true, // internal, absent from the usage text
+		Args:   usageArgs(cobra.ExactArgs(3)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return finish(refresher(args[0], cmd.ErrOrStderr()))
+		},
+	}
+	root.AddCommand(loop)
+	return root
+}
+
+// isPid is the shell's plain-integer pid: non-empty, digits only. A
+// non-pid must never reach a path or the filesystem.
+func isPid(pid string) bool {
+	if pid == "" {
+		return false
+	}
+	for _, r := range pid {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// sessionStart is the launch path: the pid guard, the Gate, the runtime
+// layout, then the Mint. Every closed path is one stderr line and a
+// tokenless launch — exit 0, nothing on stdout, no Bitwarden.
+func sessionStart(pid, repo string, stderr io.Writer) int {
+	if !isPid(pid) {
+		fmt.Fprintf(stderr, "token: session-start — pid %s is not a pid\n", pid)
+		return 0
+	}
+	_, reason, open := gate(repo) // the Host feeds slice 02's Mint
+	if !open {
+		fmt.Fprintf(stderr, "token: gate closed — %s\n", reason)
+		return 0
+	}
+	if !createRuntime(pid, stderr) {
+		return 0
+	}
+	// slice 02 (vault/cache) mints for the Host here, writes the session
+	// files under the runtime dir, and prints the Grant on stdout.
+	return 0
+}
+
+// createRuntime lays out $XDG_RUNTIME_DIR/scm-token with secrets/ and
+// sessions/<pid>/: an unset XDG_RUNTIME_DIR or an unwritable dir is a
+// tokenless launch, never a mint failure. The pid is already guarded.
+func createRuntime(pid string, stderr io.Writer) bool {
+	xdg := os.Getenv("XDG_RUNTIME_DIR")
+	if xdg == "" { // an empty value reads as unset
+		fmt.Fprintln(stderr, "token: gate closed — XDG_RUNTIME_DIR is unset")
+		return false
+	}
+	runtime := filepath.Join(xdg, "scm-token")
+	err := os.MkdirAll(filepath.Join(runtime, "secrets"), 0o700)
+	if err == nil {
+		err = os.MkdirAll(filepath.Join(runtime, "sessions", pid), 0o700)
+	}
+	if err == nil {
+		err = os.Chmod(runtime, 0o700)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "token: gate closed — cannot create %s\n", runtime)
+		return false
+	}
+	return true
+}
+
+// sessionStop is the exit cleanup, best-effort by contract: a pid that is
+// not a pid or a Session that does not exist is one stderr line, exit 0 —
+// cleanup never fails the launch.
+func sessionStop(pid string, stderr io.Writer) int {
+	if !isPid(pid) {
+		fmt.Fprintf(stderr, "token: session-stop — pid %s is not a pid, nothing to clean\n", pid)
+		return 0
+	}
+	if info, err := os.Stat(sessionDir(pid)); err != nil || !info.IsDir() {
+		fmt.Fprintf(stderr, "token: session-stop — no session for pid %s, nothing to clean\n", pid)
+		return 0
+	}
+	// slices 05/06 stop here: kill the Refresher, revoke, remove the dir.
+	return 0
+}
+
+// sessionStatus reports the newest Session or one pid's; it never prints
+// a token value. A missing Session or a non-pid is one stderr line,
+// exit 1.
+func sessionStatus(pid string, stderr io.Writer) int {
+	if pid != "" {
+		if !isPid(pid) {
+			fmt.Fprintf(stderr, "token: status — pid %s is not a pid\n", pid)
+			return 1
+		}
+		if info, err := os.Stat(sessionDir(pid)); err != nil || !info.IsDir() {
+			fmt.Fprintf(stderr, "token: status — no session for pid %s\n", pid)
+			return 1
+		}
+		// slices 05/06 print the live report here.
+		return 0
+	}
+	if _, ok := newestSession(); !ok {
+		fmt.Fprintln(stderr, "token: status — no session")
+		return 1
+	}
+	// slices 05/06 print the live report here.
+	return 0
+}
+
+// newestSession picks the newest session directory by mtime — pids are
+// not monotonic.
+func newestSession() (string, bool) {
+	sessions := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "scm-token", "sessions")
+	entries, err := os.ReadDir(sessions)
+	if err != nil {
+		return "", false
+	}
+	best, bestMod := "", time.Time{}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if best == "" || info.ModTime().After(bestMod) {
+			best, bestMod = filepath.Join(sessions, e.Name()), info.ModTime()
+		}
+	}
+	return best, best != ""
+}
+
+// refresher is the detached re-mint loop slice 04 owns; this slice only
+// guards the pid so a non-pid never reaches a path.
+func refresher(pid string, stderr io.Writer) int {
+	if !isPid(pid) {
+		fmt.Fprintf(stderr, "token: _refresher — pid %s is not a pid\n", pid)
+	}
+	return 0 // slice 04: sleep to expiry−600s, re-mint, end when the session dir goes
+}
+
+// sessionDir is the session directory for a pid; the pid is already
+// guarded. An unset XDG_RUNTIME_DIR leaves a relative path that does not
+// exist, as in the shell.
+func sessionDir(pid string) string {
+	return filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "scm-token", "sessions", pid)
+}
