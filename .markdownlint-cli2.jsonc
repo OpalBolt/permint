@@ -1,0 +1,15 @@
+{
+  "config": {
+    "extends": "markdownlint/style/prettier",
+  },
+  "overrides": [
+    {
+      // the workflow one-liner is an AGENTS.md convention, not a heading
+      "filter": ["AGENTS.md"],
+      "config": {
+        "MD041": false,
+      },
+      "combine": "merge",
+    },
+  ],
+}
