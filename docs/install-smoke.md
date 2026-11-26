@@ -1,7 +1,7 @@
 # Install smoke
 
 `go install` is the install and update path (map, settled decision 8). This
-page records what the build machine proved on 2025-11-26 and lists the two
+page records what the build machine proved on 2026-11-26 and lists the two
 checks that need the operator: a published module and real credentials. A
 missing or broken binary is not an emergency — the Launcher proceeds
 tokenless, one stderr line and exit 0.
