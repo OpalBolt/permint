@@ -121,6 +121,39 @@ func TestGateClosed(t *testing.T) {
 	}
 }
 
+// A closed Gate also builds nothing: for a missing projectinfo, a
+// missing origin remote, or an unknown Host, no scm-token layout may
+// appear under XDG_RUNTIME_DIR at all — no secrets/, no sessions/.
+func TestGateClosedBuildsNoLayout(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", xdg)
+	cases := []struct {
+		name, source, origin, want string
+	}{
+		{"no projectinfo", "", "https://github.com/o/r.git", "no token source line"},
+		{"no origin remote", "token source: scm-token", "", "no origin remote"},
+		{"unknown host", "token source: scm-token", "git@git.example.org:o/r.git", "no forge for Host git.example.org"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := bwSentinel(t)
+			repo := fixtureRepo(t, tc.source, tc.origin)
+			code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+			if code != 0 || stdout != "" || strings.Count(stderr, "\n") != 1 ||
+				!strings.HasPrefix(stderr, "token: gate closed — ") {
+				t.Errorf("session-start = exit %d, stdout %q, stderr %q; want a quiet closed gate", code, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tc.want) {
+				t.Errorf("stderr = %q, want it to name %q", stderr, tc.want)
+			}
+			assertNoBW(t, marker)
+			if _, err := os.Stat(filepath.Join(xdg, "scm-token")); !os.IsNotExist(err) {
+				t.Errorf("closed gate built the runtime layout: %v", err)
+			}
+		})
+	}
+}
+
 // spill: slice 03 mints on the open path, so an open Gate no longer
 // exits quietly — it now reaches the Mint and the runtime layout.
 func TestGateOpen(t *testing.T) {

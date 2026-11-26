@@ -168,6 +168,18 @@ func TestSessionStartMintsGrant(t *testing.T) {
 	} else if mode := fi.Mode().Perm(); mode != 0o600 {
 		t.Errorf("token file mode = %o, want 600", mode)
 	}
+	// the runtime layout: the dir tree at 0700, secrets/ and sessions/<pid>/ in place
+	rtDir := filepath.Join(rt, "scm-token")
+	if fi, err := os.Stat(rtDir); err != nil {
+		t.Fatal(err)
+	} else if mode := fi.Mode().Perm(); mode != 0o700 {
+		t.Errorf("runtime dir mode = %o, want 700", mode)
+	}
+	for _, name := range []string{"secrets", filepath.Join("sessions", "4242")} {
+		if _, err := os.Stat(filepath.Join(rtDir, name)); err != nil {
+			t.Errorf("session-start made no %s/: %v", name, err)
+		}
+	}
 	expiryData, err := os.ReadFile(filepath.Join(rt, "scm-token", "sessions", "4242", "expiry"))
 	if err != nil {
 		t.Fatal(err)

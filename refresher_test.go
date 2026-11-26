@@ -186,13 +186,19 @@ func TestRefresherDeadline(t *testing.T) {
 }
 
 // A failed re-mint keeps the old token, logs exactly one line per
-// attempt, retries after 60s, and a session dir removed during the
-// retry ends the loop with exit 0.
+// attempt, retries after 60s — and the retry after the failure wins:
+// the new token lands, and a session dir removed during a later sleep
+// ends the loop with exit 0.
 func TestRefresherLoopRetries(t *testing.T) {
 	_, rt := fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
 	srv := seqServer(t, func(n int) (int, string) {
-		return http.StatusInternalServerError, `{"message":"nope"}`
+		if n == 1 {
+			return http.StatusInternalServerError, `{"message":"nope"}`
+		}
+		// a long expiry keeps the post-retry deadline sleep longer than
+		// the retry sleep, so the stub can tell the two apart
+		return http.StatusCreated, mintSeqBody(n, 1206*time.Second)
 	})
 	setForgeBase(t, srv.URL)
 	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
@@ -205,24 +211,32 @@ func TestRefresherLoopRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	sleeps := stubSleep(t, func(d time.Duration) {
-		if d != refresherRetry {
+		if d == refresherRetry {
+			// attempt 1 failed: the old token must be untouched
+			data, err := os.ReadFile(tokenPath)
+			if err != nil || string(data) != "old-token\n" {
+				t.Errorf("token file = %q (%v), want the old token untouched after the failed attempt", data, err)
+			}
 			return
 		}
-		// attempt 1 failed: the old token must be untouched, then the
-		// session ends during the retry sleep
-		data, err := os.ReadFile(tokenPath)
-		if err != nil || string(data) != "old-token\n" {
-			t.Errorf("token file = %q (%v), want the old token untouched", data, err)
+		if d > refresherRetry { // the successful re-mint's deadline sleep: end the session here
+			data, err := os.ReadFile(tokenPath)
+			if err != nil || string(data) != "lgh-token-2\n" {
+				t.Errorf("token file = %q (%v), want the retry's token", data, err)
+			}
+			os.RemoveAll(dir)
 		}
-		os.RemoveAll(dir)
 	})
 	expiry := strconv.FormatInt(time.Now().Add(2*time.Second).Unix(), 10)
 	var stderr bytes.Buffer
 	if code := refresher("4242", repo, expiry, &stderr); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	if len(*sleeps) != 2 || (*sleeps)[0] != refresherFloor || (*sleeps)[1] != refresherRetry {
-		t.Errorf("sleeps = %v, want [%v %v]", *sleeps, refresherFloor, refresherRetry)
+	if len(*sleeps) != 3 || (*sleeps)[0] != refresherFloor || (*sleeps)[1] != refresherRetry {
+		t.Fatalf("sleeps = %v, want [floor retry deadline]", *sleeps)
+	}
+	if past := (*sleeps)[2] - 600*time.Second; past < 0 || past > 12*time.Second {
+		t.Errorf("deadline sleep = %v, want ~606s from the re-minted expiry", (*sleeps)[2])
 	}
 	if n := strings.Count(stderr.String(), "\n"); n != 1 ||
 		!strings.HasPrefix(stderr.String(), "token: re-mint failed — ") {
@@ -254,7 +268,7 @@ func TestRefresherChildSpawnAndFailedRemint(t *testing.T) {
 		return http.StatusInternalServerError, `{"message":"nope"}`
 	})
 	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
-	grant, _ := childSession(t, srv.URL, "4242", repo)
+	grant, callLog := childSession(t, srv.URL, "4242", repo)
 	dir := filepath.Dir(grant)
 	child := childPid(t, dir)
 	logPath := filepath.Join(dir, "refresher.log")
@@ -289,6 +303,11 @@ func TestRefresherChildSpawnAndFailedRemint(t *testing.T) {
 		t.Errorf("token file mode: %v", err)
 	} else if fi.Mode().Perm() != 0o600 {
 		t.Errorf("token file mode = %v, want 600", fi.Mode().Perm())
+	}
+	// every re-mint reads the warm Cache: bw ran once, at the first mint
+	calls := bwCalls(t, callLog)
+	if len(calls) != 1 || calls[0] != "get item scm-token/github.com" {
+		t.Errorf("bw calls across the re-mints = %v, want exactly one warm-cache lookup", calls)
 	}
 }
 
