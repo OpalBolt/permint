@@ -126,7 +126,7 @@ func newRoot() *cobra.Command {
 			if len(args) > 0 {
 				pid = args[0]
 			}
-			return finish(sessionStatus(pid, cmd.ErrOrStderr()))
+			return finish(sessionStatus(pid, cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	})
 	loop := &cobra.Command{
@@ -246,7 +246,8 @@ func sessionStop(pid string, stderr io.Writer) int {
 // sessionStatus reports the newest Session or one pid's; it never prints
 // a token value. A missing Session or a non-pid is one stderr line,
 // exit 1.
-func sessionStatus(pid string, stderr io.Writer) int {
+func sessionStatus(pid string, stdout, stderr io.Writer) int {
+	var dir string
 	if pid != "" {
 		if !isPid(pid) {
 			fmt.Fprintf(stderr, "token: status — pid %s is not a pid\n", pid)
@@ -256,14 +257,15 @@ func sessionStatus(pid string, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "token: status — no session for pid %s\n", pid)
 			return 1
 		}
-		// slices 05/06 print the live report here.
-		return 0
+		dir = sessionDir(pid)
+	} else {
+		var ok bool
+		if dir, ok = newestSession(); !ok {
+			fmt.Fprintln(stderr, "token: status — no session")
+			return 1
+		}
 	}
-	if _, ok := newestSession(); !ok {
-		fmt.Fprintln(stderr, "token: status — no session")
-		return 1
-	}
-	// slices 05/06 print the live report here.
+	printStatus(dir, stdout)
 	return 0
 }
 

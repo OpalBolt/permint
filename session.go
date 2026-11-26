@@ -32,6 +32,49 @@ func writeSessionFiles(pid, host, token string, expiry time.Time) (string, error
 	return grant, nil
 }
 
+// printStatus writes the three report lines — Host, time left, Refresher
+// PID — plus a fourth only when refresher.log holds a failed re-mint:
+// the last such line, verbatim. It never reads the token file's content,
+// only its name, so no token value can reach the output.
+func printStatus(dir string, stdout io.Writer) {
+	host := "-"
+	if matches, _ := filepath.Glob(filepath.Join(dir, "*.token")); len(matches) > 0 {
+		for _, m := range matches { // the first regular token file, as the shell's [ -f ]
+			if info, err := os.Stat(m); err == nil && info.Mode().IsRegular() {
+				host = strings.TrimSuffix(filepath.Base(m), ".token")
+				break
+			}
+		}
+	}
+	left := "-"
+	if data, err := os.ReadFile(filepath.Join(dir, "expiry")); err == nil {
+		if line, _, _ := strings.Cut(string(data), "\n"); isPid(line) { // digits only, as the shell's expiry guard
+			seconds, _ := strconv.ParseInt(line, 10, 64)
+			remaining := seconds - time.Now().Unix()
+			if remaining < 0 {
+				remaining = 0 // expired reads 0m
+			}
+			left = strconv.FormatInt(remaining/60, 10) + "m"
+		}
+	}
+	rpid := "-"
+	if child, err := readPid(filepath.Join(dir, "refresher.pid")); err == nil && pidAlive(child) {
+		rpid = strconv.Itoa(child)
+	}
+	fmt.Fprintf(stdout, "Host: %s\nTime left: %s\nRefresher PID: %s\n", host, left, rpid)
+	if data, err := os.ReadFile(filepath.Join(dir, "refresher.log")); err == nil {
+		last := ""
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "re-mint failed") {
+				last = line
+			}
+		}
+		if last != "" {
+			fmt.Fprintln(stdout, last)
+		}
+	}
+}
+
 // killRefresher SIGTERMs the Session's Refresher — the same signal and
 // guards the restart path uses. Best-effort: a missing pid file, a stale
 // or dead pid, or a racing kill is silent.

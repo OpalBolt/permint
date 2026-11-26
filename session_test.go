@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +188,175 @@ func TestSessionStopBadPidUntouched(t *testing.T) {
 		"token: session-stop — pid 42abc is not a pid, nothing to clean")
 	if _, err := os.Stat(filepath.Join(dir, "github.com.token")); err != nil {
 		t.Errorf("runtime touched by a non-pid stop: %v", err)
+	}
+}
+
+// statusFrom runs status on a laid-out Session dir and returns the
+// report, so each test asserts on one expected shape.
+func statusFrom(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	if len(args) == 0 {
+		return runCLI(t, "status")
+	}
+	return runCLI(t, append([]string{"status"}, args...)...)
+}
+
+// setExpiry writes the epoch the status reads; ttl before now.
+func setExpiry(t *testing.T, dir string, ttl time.Duration) {
+	t.Helper()
+	expiry := time.Now().Add(ttl).Truncate(time.Second).Unix()
+	if err := os.WriteFile(filepath.Join(dir, "expiry"), []byte(strconv.FormatInt(expiry, 10)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A live Session from the sentinel harness: status prints the three
+// lines — Host, the minutes from the expiry file, the live child's pid —
+// and never the token value.
+func TestStatusLiveSession(t *testing.T) {
+	srv, _ := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	grant, _ := childSession(t, srv.URL, "4242", repo)
+	dir := filepath.Dir(grant)
+	child := childPid(t, dir)
+
+	code, stdout, stderr := statusFrom(t, "4242")
+	if code != 0 || stderr != "" {
+		t.Fatalf("status = exit %d, stderr %q; want a clean report", code, stderr)
+	}
+	if !strings.HasPrefix(stdout, "Host: github.com\nTime left: ") {
+		t.Fatalf("status stdout = %q, want Host then Time left", stdout)
+	}
+	if !strings.HasSuffix(stdout, "\nRefresher PID: "+strconv.Itoa(child)+"\n") {
+		t.Errorf("status stdout = %q, want Refresher PID %d", stdout, child)
+	}
+	// the minutes come from the expiry file; it aged a moment since the print
+	_, rest, _ := strings.Cut(stdout, "Time left: ")
+	minutes, _, _ := strings.Cut(rest, "m\n")
+	data, err := os.ReadFile(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimSuffix(string(data), "\n")
+	if strings.Contains(stdout, token) {
+		t.Errorf("status stdout = %q, must never contain the token value", stdout)
+	}
+	// the minutes come from the expiry file; it aged a moment since the print
+	data, err = os.ReadFile(filepath.Join(dir, "expiry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp, _ := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+	want := (exp - time.Now().Unix()) / 60
+	if got, _ := strconv.ParseInt(minutes, 10, 64); got != want && got != want+1 {
+		t.Errorf("Time left = %sm, want %dm (from expiry %d)", minutes, want, exp)
+	}
+
+	// the same Session is also the newest one: status without a pid matches
+	if _, noPid, _ := statusFrom(t); noPid != stdout {
+		t.Errorf("status without a pid = %q, want the newest session's report %q", noPid, stdout)
+	}
+}
+
+// A dead Refresher: the pid line is a dash, never a stale number.
+func TestStatusDeadRefresher(t *testing.T) {
+	dir := stopDir(t, "github.com.token")
+	setExpiry(t, dir, 90*time.Second) // 1m
+	// 999999999 is past any pid_max: dead by construction
+	if err := os.WriteFile(filepath.Join(dir, "refresher.pid"), []byte("999999999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := statusFrom(t, "4242")
+	if code != 0 || stderr != "" {
+		t.Fatalf("status = exit %d, stderr %q; want a clean report", code, stderr)
+	}
+	if want := "Host: github.com\nTime left: 1m\nRefresher PID: -\n"; stdout != want {
+		t.Errorf("status stdout = %q, want %q", stdout, want)
+	}
+}
+
+// An expired Session reads 0m; a non-integer expiry keeps the dash
+// instead of panicking.
+func TestStatusExpired(t *testing.T) {
+	t.Run("expired", func(t *testing.T) {
+		dir := stopDir(t, "github.com.token")
+		setExpiry(t, dir, -10*time.Second)
+		_, stdout, _ := statusFrom(t, "4242")
+		if want := "Host: github.com\nTime left: 0m\nRefresher PID: -\n"; stdout != want {
+			t.Errorf("status stdout = %q, want %q", stdout, want)
+		}
+	})
+	t.Run("non-integer expiry", func(t *testing.T) {
+		dir := stopDir(t, "github.com.token")
+		if err := os.WriteFile(filepath.Join(dir, "expiry"), []byte("soon\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stdout, _ := statusFrom(t, "4242")
+		if want := "Host: github.com\nTime left: -\nRefresher PID: -\n"; stdout != want {
+			t.Errorf("status stdout = %q, want %q", stdout, want)
+		}
+	})
+}
+
+// The fourth line appears only for a failed re-mint, and it is the last
+// matching log line, verbatim. A clean log leaves three lines.
+func TestStatusRemintFailureLine(t *testing.T) {
+	t.Run("last failure wins", func(t *testing.T) {
+		dir := stopDir(t, "github.com.token")
+		log := "token: refresher started\n" +
+			"token: re-mint failed — older\n" +
+			"token: re-mint failed — boom\n"
+		if err := os.WriteFile(filepath.Join(dir, "refresher.log"), []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stdout, _ := statusFrom(t, "4242")
+		if want := "Host: github.com\nTime left: -\nRefresher PID: -\ntoken: re-mint failed — boom\n"; stdout != want {
+			t.Errorf("status stdout = %q, want %q", stdout, want)
+		}
+	})
+	t.Run("no failure, three lines", func(t *testing.T) {
+		dir := stopDir(t, "github.com.token")
+		if err := os.WriteFile(filepath.Join(dir, "refresher.log"), []byte("token: refresher started\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stdout, _ := statusFrom(t, "4242")
+		if want := "Host: github.com\nTime left: -\nRefresher PID: -\n"; stdout != want {
+			t.Errorf("status stdout = %q, want three lines only, got %q", stdout, want)
+		}
+	})
+}
+
+// Without a pid, status reports the newest Session dir by mtime.
+func TestStatusNewestSession(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", xdg)
+	oldDir := filepath.Join(xdg, "scm-token", "sessions", "1111")
+	newDir := filepath.Join(xdg, "scm-token", "sessions", "2222")
+	for _, dir := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "github.com.token"), []byte("lgh-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	for dir, mod := range map[string]time.Time{oldDir: old, newDir: time.Now().Add(-time.Hour)} {
+		if err := os.Chtimes(dir, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// only the newest dir carries a live-ish expiry, so the minutes name it
+	setExpiry(t, newDir, 45*time.Minute+30*time.Second)
+
+	code, stdout, stderr := statusFrom(t)
+	if code != 0 || stderr != "" {
+		t.Fatalf("status = exit %d, stderr %q; want a clean report", code, stderr)
+	}
+	if want := "Host: github.com\nTime left: 45m\nRefresher PID: -\n"; stdout != want {
+		t.Errorf("status stdout = %q, want the newest session's %q", stdout, want)
+	}
+	if strings.Contains(stdout, "lgh-token") {
+		t.Errorf("status stdout = %q, must never contain the token value", stdout)
 	}
 }
