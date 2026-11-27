@@ -4,3 +4,11 @@
 // .scratch/scm-token-go/map.md; the reference shell it ports stays
 // untracked at the repo root until close-out.
 package main
+
+import (
+	"os"
+
+	"github.com/OpalBolt/scm-token/internal/scmtoken"
+)
+
+func main() { os.Exit(scmtoken.Main()) }

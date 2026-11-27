@@ -1,4 +1,4 @@
-package main
+package scmtoken
 
 import (
 	"context"
@@ -12,9 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
-}
+// Main is the process entry: it wires run to the real args and streams.
+func Main() int { return run(os.Args[1:], os.Stdout, os.Stderr) }
 
 // run is the testable entry point: cobra hangs off it and its return is
 // the exit code. Usage errors — wrong argument counts, unknown commands —
