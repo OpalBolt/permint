@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"fmt"
@@ -21,7 +21,7 @@ func TestSessionStopClosed(t *testing.T) {
 	})
 	t.Run("no session dir", func(t *testing.T) {
 		xdg := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(xdg, "scm-token"), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(xdg, "permint"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("XDG_RUNTIME_DIR", xdg)
@@ -48,7 +48,7 @@ func TestStatusClosed(t *testing.T) {
 	})
 	t.Run("no sessions", func(t *testing.T) {
 		xdg := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(xdg, "scm-token"), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(xdg, "permint"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("XDG_RUNTIME_DIR", xdg)
@@ -131,7 +131,7 @@ func TestSessionStartMintsGrant(t *testing.T) {
 	exp := time.Now().Add(time.Hour).Truncate(time.Second).UTC()
 	srv, got := mintServer(t, http.StatusCreated, mintBody(exp))
 	setForgeBase(t, srv.URL)
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
 	// spill: session-start now spawns a Refresher — the sentinel keeps the
@@ -148,7 +148,7 @@ func TestSessionStartMintsGrant(t *testing.T) {
 	if stderr != "" {
 		t.Errorf("stderr = %q, want empty", stderr)
 	}
-	want := filepath.Join(rt, "scm-token", "sessions", "4242", "github.com.token") + "\n"
+	want := filepath.Join(rt, "permint", "sessions", "4242", "github.com.token") + "\n"
 	if stdout != want {
 		t.Errorf("stdout = %q, want %q", stdout, want)
 	}
@@ -169,7 +169,7 @@ func TestSessionStartMintsGrant(t *testing.T) {
 		t.Errorf("token file mode = %o, want 600", mode)
 	}
 	// the runtime layout: the dir tree at 0700, secrets/ and sessions/<pid>/ in place
-	rtDir := filepath.Join(rt, "scm-token")
+	rtDir := filepath.Join(rt, "permint")
 	if fi, err := os.Stat(rtDir); err != nil {
 		t.Fatal(err)
 	} else if mode := fi.Mode().Perm(); mode != 0o700 {
@@ -180,7 +180,7 @@ func TestSessionStartMintsGrant(t *testing.T) {
 			t.Errorf("session-start made no %s/: %v", name, err)
 		}
 	}
-	expiryData, err := os.ReadFile(filepath.Join(rt, "scm-token", "sessions", "4242", "expiry"))
+	expiryData, err := os.ReadFile(filepath.Join(rt, "permint", "sessions", "4242", "expiry"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestSessionStartMintsGrant(t *testing.T) {
 func TestSessionStartFillsCacheOnce(t *testing.T) {
 	srv, _ := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
 	setForgeBase(t, srv.URL)
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	callLog, rt := fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
 	// spill: session-start now spawns a Refresher — the sentinel keeps the
@@ -212,11 +212,11 @@ func TestSessionStartFillsCacheOnce(t *testing.T) {
 		stopRefresher(t, pid)
 	}
 	calls := bwCalls(t, callLog)
-	if want := []string{"get item scm-token/github.com"}; len(calls) != len(want) || calls[0] != want[0] {
+	if want := []string{"get item permint/github.com"}; len(calls) != len(want) || calls[0] != want[0] {
 		t.Errorf("bw calls = %v, want exactly %v across both mints", calls, want)
 	}
 	for _, pid := range []string{"4242", "4243"} {
-		if _, err := os.Stat(filepath.Join(rt, "scm-token", "sessions", pid, "github.com.token")); err != nil {
+		if _, err := os.Stat(filepath.Join(rt, "permint", "sessions", pid, "github.com.token")); err != nil {
 			t.Errorf("pid %s: no token file: %v", pid, err)
 		}
 	}
@@ -240,7 +240,7 @@ func TestSessionStartFailedMint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, got := mintServer(t, tc.status, tc.body)
 			setForgeBase(t, srv.URL)
-			repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+			repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 			_, rt := fakeBW(t, mintItem(t))
 			t.Setenv("BW_SESSION", fakeSessionKey)
 			if tc.setup != nil {
@@ -256,7 +256,7 @@ func TestSessionStartFailedMint(t *testing.T) {
 			if strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, "token: mint failed — ") {
 				t.Errorf("stderr = %q, want one line with the mint-failed prefix", stderr)
 			}
-			if _, err := os.Stat(filepath.Join(rt, "scm-token", "sessions", "4242", "github.com.token")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(rt, "permint", "sessions", "4242", "github.com.token")); !os.IsNotExist(err) {
 				t.Errorf("token file written after a failed mint: %v", err)
 			}
 			if tc.name == "bw lookup fails" && len(*got) != 0 {

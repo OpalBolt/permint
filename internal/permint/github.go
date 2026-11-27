@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"context"

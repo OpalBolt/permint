@@ -15,17 +15,17 @@ Environment per the worker spec: `GOPATH=/tmp/scm-token-gopath`,
 The install, from the module directory:
 
 ```console
-$ go install github.com/OpalBolt/scm-token
-$ ls -lh /tmp/scm-token-gopath/bin/scm-token
--rwxr-xr-x 1 mads mads 12M /tmp/scm-token-gopath/bin/scm-token
+$ go install github.com/OpalBolt/permint
+$ ls -lh /tmp/scm-token-gopath/bin/permint
+-rwxr-xr-x 1 mads mads 12M /tmp/scm-token-gopath/bin/permint
 ```
 
 On the PATH:
 
 ```console
 $ export PATH=/tmp/scm-token-gopath/bin:$PATH
-$ command -v scm-token
-/tmp/scm-token-gopath/bin/scm-token
+$ command -v permint
+/tmp/scm-token-gopath/bin/permint
 ```
 
 `status` on a machine with no Session — `XDG_RUNTIME_DIR` pointed at an
@@ -33,7 +33,7 @@ empty temp directory, so no session directory exists. The line goes to
 stderr, stdout stays empty, exit 1:
 
 ```console
-$ scm-token status
+$ permint status
 token: status — no session
 $ echo $?
 1
@@ -42,17 +42,17 @@ $ echo $?
 One pid variant, same shape:
 
 ```console
-$ scm-token status 4242
+$ permint status 4242
 token: status — no session for pid 4242
 ```
 
 Bare invocation: the error line on stderr, usage text on stdout, exit 2:
 
 ```console
-$ scm-token
-Error: unknown command for "scm-token"
+$ permint
+Error: unknown command for "permint"
 Usage:
-  scm-token [command]
+  permint [command]
 ...
 ```
 
@@ -62,35 +62,35 @@ Run these on the operator's machine. Nothing below ran here.
 
 ### Install from the published module
 
-Push the repo to `github.com/OpalBolt/scm-token` first — this repo has
+Push the repo to `github.com/OpalBolt/permint` first — this repo has
 no origin remote yet. With `GOPRIVATE=github.com/OpalBolt/*` exported
 (without it the private module 404s):
 
 ```console
-go install github.com/OpalBolt/scm-token@latest
-command -v scm-token
+go install github.com/OpalBolt/permint@latest
+command -v permint
 ```
 
 If `@latest` reports no matching versions, tag the release
 (`v0.1.0`) and install the tag instead:
-`go install github.com/OpalBolt/scm-token@v0.1.0`.
+`go install github.com/OpalBolt/permint@v0.1.0`.
 
 ### No-Session line
 
-`scm-token status` prints `token: status — no session` on stderr,
+`permint status` prints `token: status — no session` on stderr,
 nothing on stdout, exit 1 — exactly the smoke above.
 
 ### Real mint round-trip
 
 Needs the GitHub App (three permissions: contents write, pull
 requests write, issues write) and the Bitwarden item
-`scm-token/github.com` with the PEM, `APP_ID`, and
+`permint/github.com` with the PEM, `APP_ID`, and
 `INSTALLATION_ID`. Then, against a real repo directory:
 
 ```console
-scm-token session-start <pid> <repo-dir>   # prints the Grant path
-scm-token status                            # shows a live Session
-scm-token session-stop <pid>                # revokes and cleans up
+permint session-start <pid> <repo-dir>   # prints the Grant path
+permint status                            # shows a live Session
+permint session-stop <pid>                # revokes and cleans up
 ```
 
 `bw unlock` prompts on your side of the sandbox; have the Bitwarden

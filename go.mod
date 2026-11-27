@@ -1,4 +1,4 @@
-module github.com/OpalBolt/scm-token
+module github.com/OpalBolt/permint
 
 go 1.27.4
 

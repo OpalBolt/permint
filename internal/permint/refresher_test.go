@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"bytes"
@@ -201,8 +201,8 @@ func TestRefresherLoopRetries(t *testing.T) {
 		return http.StatusCreated, mintSeqBody(n, 1206*time.Second)
 	})
 	setForgeBase(t, srv.URL)
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
-	dir := filepath.Join(rt, "scm-token", "sessions", "4242")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	dir := filepath.Join(rt, "permint", "sessions", "4242")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestRefresherChildSpawnAndFailedRemint(t *testing.T) {
 		}
 		return http.StatusInternalServerError, `{"message":"nope"}`
 	})
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	grant, callLog := childSession(t, srv.URL, "4242", repo)
 	dir := filepath.Dir(grant)
 	child := childPid(t, dir)
@@ -306,7 +306,7 @@ func TestRefresherChildSpawnAndFailedRemint(t *testing.T) {
 	}
 	// every re-mint reads the warm Cache: bw ran once, at the first mint
 	calls := bwCalls(t, callLog)
-	if len(calls) != 1 || calls[0] != "get item scm-token/github.com" {
+	if len(calls) != 1 || calls[0] != "get item permint/github.com" {
 		t.Errorf("bw calls across the re-mints = %v, want exactly one warm-cache lookup", calls)
 	}
 }
@@ -321,7 +321,7 @@ func TestRefresherChildLifecycle(t *testing.T) {
 		}
 		return http.StatusCreated, mintSeqBody(n, 606*time.Second) // the next wake a few seconds out
 	})
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	start := time.Now()
 	grant, _ := childSession(t, srv.URL, "4242", repo)
 	dir := filepath.Dir(grant)
@@ -371,7 +371,7 @@ func TestRefresherChildRemoteChanged(t *testing.T) {
 		}
 		return http.StatusCreated, mintSeqBody(n, 900*time.Second) // the child sleeps long after its re-mint
 	})
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	grant, _ := childSession(t, srv.URL, "4242", repo)
 	logPath := filepath.Join(filepath.Dir(grant), "refresher.log")
 	if out, err := exec.Command("git", "-C", repo, "remote", "set-url", "origin",
@@ -400,7 +400,7 @@ func TestRefresherChildRestart(t *testing.T) {
 	srv := seqServer(t, func(n int) (int, string) {
 		return http.StatusCreated, mintSeqBody(n, 602*time.Second) // everyone wakes every ~2s until killed
 	})
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	_, _ = fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
 	setForgeBase(t, srv.URL)

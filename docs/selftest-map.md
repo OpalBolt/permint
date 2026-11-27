@@ -26,13 +26,13 @@ helpers are `stopRefresher`, `waitFor` and `childGone`.
 
 `TestGateClosedBuildsNoLayout` walks the three file-creating outcomes
 (missing projectinfo, no origin, unknown Host) against one shared
-runtime dir and fails if any closed gate creates `scm-token/` there.
+runtime dir and fails if any closed gate creates `permint/` there.
 
 ## The first mint and the Cache
 
 | Selftest assertion                                                          | Go twin                                                                                                             |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| bw ran exactly `get item scm-token/github.com` (BW_SESSION set, no unlock)  | `TestLoadSecretWithSessionEnvSkipsUnlock` (vault_test.go)                                                           |
+| bw ran exactly `get item permint/github.com` (BW_SESSION set, no unlock)    | `TestLoadSecretWithSessionEnvSkipsUnlock` (vault_test.go)                                                           |
 | the secret cache is 0600 and holds the key                                  | same test: exact content plus `assertModes`                                                                         |
 | the params cache is 0600 and holds the `APP_ID=` / `INSTALLATION_ID=` lines | same test: exact bytes, mode via `assertModes`                                                                      |
 | “the Recipe got params”                                                     | n/a: the `SCM_TOKEN_RECIPES` seam died with the shell; the Forge reads the Vault directly (map, settled decision 7) |

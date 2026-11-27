@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"os"
@@ -97,15 +97,15 @@ func TestGateClosed(t *testing.T) {
 		{"no projectinfo", "", "https://github.com/o/r.git", "no token source line — no %INFO%"},
 		{"none", "token source: none", "https://github.com/o/r.git", "token source 'none' mints nothing"},
 		{"TODO placeholder", "token source: TODO(owner)", "https://github.com/o/r.git", "token source 'TODO(owner)' mints nothing"},
-		{"other value", "token source: scm-token-x", "https://github.com/o/r.git", "token source 'scm-token-x' mints nothing"},
+		{"other value", "token source: permint-x", "https://github.com/o/r.git", "token source 'permint-x' mints nothing"},
 		{"empty value", "token source:", "https://github.com/o/r.git", "token source 'missing' mints nothing"},
 		{"no token source line", "nothing here\nnor here", "https://github.com/o/r.git", "token source 'missing' mints nothing"},
-		{"word not first on line", "see token source: scm-token", "https://github.com/o/r.git", "token source 'missing' mints nothing"},
-		{"first line wins", "token source: none\ntoken source: scm-token", "https://github.com/o/r.git", "token source 'none' mints nothing"},
-		{"no origin remote", "token source: scm-token", "", "no origin remote in %REPO%"},
-		{"hostless url", "token source: scm-token", "file:///tmp/x", "no Host in origin url file:///tmp/x"},
-		{"unknown host scp", "token source: scm-token", "git@gitlab.com:o/r.git", "no forge for Host gitlab.com"},
-		{"unknown host url", "token source: scm-token", "https://gitlab.example.com/o/r.git", "no forge for Host gitlab.example.com"},
+		{"word not first on line", "see token source: permint", "https://github.com/o/r.git", "token source 'missing' mints nothing"},
+		{"first line wins", "token source: none\ntoken source: permint", "https://github.com/o/r.git", "token source 'none' mints nothing"},
+		{"no origin remote", "token source: permint", "", "no origin remote in %REPO%"},
+		{"hostless url", "token source: permint", "file:///tmp/x", "no Host in origin url file:///tmp/x"},
+		{"unknown host scp", "token source: permint", "git@gitlab.com:o/r.git", "no forge for Host gitlab.com"},
+		{"unknown host url", "token source: permint", "https://gitlab.example.com/o/r.git", "no forge for Host gitlab.example.com"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,7 +122,7 @@ func TestGateClosed(t *testing.T) {
 }
 
 // A closed Gate also builds nothing: for a missing projectinfo, a
-// missing origin remote, or an unknown Host, no scm-token layout may
+// missing origin remote, or an unknown Host, no permint layout may
 // appear under XDG_RUNTIME_DIR at all — no secrets/, no sessions/.
 func TestGateClosedBuildsNoLayout(t *testing.T) {
 	xdg := t.TempDir()
@@ -131,8 +131,8 @@ func TestGateClosedBuildsNoLayout(t *testing.T) {
 		name, source, origin, want string
 	}{
 		{"no projectinfo", "", "https://github.com/o/r.git", "no token source line"},
-		{"no origin remote", "token source: scm-token", "", "no origin remote"},
-		{"unknown host", "token source: scm-token", "git@git.example.org:o/r.git", "no forge for Host git.example.org"},
+		{"no origin remote", "token source: permint", "", "no origin remote"},
+		{"unknown host", "token source: permint", "git@git.example.org:o/r.git", "no forge for Host git.example.org"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,7 +147,7 @@ func TestGateClosedBuildsNoLayout(t *testing.T) {
 				t.Errorf("stderr = %q, want it to name %q", stderr, tc.want)
 			}
 			assertNoBW(t, marker)
-			if _, err := os.Stat(filepath.Join(xdg, "scm-token")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(xdg, "permint")); !os.IsNotExist(err) {
 				t.Errorf("closed gate built the runtime layout: %v", err)
 			}
 		})
@@ -161,7 +161,7 @@ func TestGateOpen(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	for _, origin := range []string{"https://github.com/o/r.git", "git@github.com:o/r.git"} {
 		t.Run(origin, func(t *testing.T) {
-			repo := fixtureRepo(t, "token source: scm-token — a trailing comment is allowed", origin)
+			repo := fixtureRepo(t, "token source: permint — a trailing comment is allowed", origin)
 			code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
 			// the sentinel bw fails the Mint: a passed Gate touches Bitwarden,
 			// which a closed Gate never does.
@@ -173,7 +173,7 @@ func TestGateOpen(t *testing.T) {
 
 func TestSessionStartRuntimeDir(t *testing.T) {
 	marker := bwSentinel(t)
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 
 	t.Run("unset", func(t *testing.T) {
 		saved, had := os.LookupEnv("XDG_RUNTIME_DIR")
@@ -204,7 +204,7 @@ func TestSessionStartRuntimeDir(t *testing.T) {
 		t.Setenv("XDG_RUNTIME_DIR", xdg)
 		code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
 		assertOneLine(t, code, 0, stdout, stderr,
-			"token: gate closed — cannot create "+filepath.Join(xdg, "scm-token"))
+			"token: gate closed — cannot create "+filepath.Join(xdg, "permint"))
 		assertNoBW(t, marker)
 	})
 }

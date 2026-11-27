@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"errors"
@@ -25,7 +25,7 @@ func gate(repo string) (host, reason string, ok bool) {
 	if err != nil {
 		return "", "no token source line — no " + info, false
 	}
-	if value := tokenSource(data); value != "scm-token" {
+	if value := tokenSource(data); value != "permint" {
 		if value == "" {
 			value = "missing"
 		}

@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"net/http"
@@ -14,7 +14,7 @@ func TestWriteSessionFiles(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", xdg)
 	pid := "4242"
-	if err := os.MkdirAll(filepath.Join(xdg, "scm-token", "sessions", pid), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(xdg, "permint", "sessions", pid), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	expiry := time.Unix(1795783200, 0)
@@ -22,7 +22,7 @@ func TestWriteSessionFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(xdg, "scm-token", "sessions", pid, "github.com.token"); grant != want {
+	if want := filepath.Join(xdg, "permint", "sessions", pid, "github.com.token"); grant != want {
 		t.Fatalf("grant = %s, want %s", grant, want)
 	}
 	data, err := os.ReadFile(grant)
@@ -38,7 +38,7 @@ func TestWriteSessionFiles(t *testing.T) {
 	} else if got := fi.Mode().Perm(); got != 0o600 {
 		t.Errorf("token file mode = %o, want 600", got)
 	}
-	expiryData, err := os.ReadFile(filepath.Join(xdg, "scm-token", "sessions", pid, "expiry"))
+	expiryData, err := os.ReadFile(filepath.Join(xdg, "permint", "sessions", pid, "expiry"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func stopDir(t *testing.T, tokenFile string) string {
 	t.Helper()
 	xdg := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", xdg)
-	dir := filepath.Join(xdg, "scm-token", "sessions", "4242")
+	dir := filepath.Join(xdg, "permint", "sessions", "4242")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func stopDir(t *testing.T, tokenFile string) string {
 // stdout empty, exit 0 — and a second stop is one stderr line, exit 0.
 func TestSessionStopLiveSession(t *testing.T) {
 	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	grant, _ := childSession(t, srv.URL, "4242", repo)
 	dir := filepath.Dir(grant)
 	child := childPid(t, dir)
@@ -215,7 +215,7 @@ func setExpiry(t *testing.T, dir string, ttl time.Duration) {
 // and never the token value.
 func TestStatusLiveSession(t *testing.T) {
 	srv, _ := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
-	repo := fixtureRepo(t, "token source: scm-token", "https://github.com/o/r.git")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	grant, _ := childSession(t, srv.URL, "4242", repo)
 	dir := filepath.Dir(grant)
 	child := childPid(t, dir)
@@ -330,8 +330,8 @@ func TestStatusRemintFailureLine(t *testing.T) {
 func TestStatusNewestSession(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", xdg)
-	oldDir := filepath.Join(xdg, "scm-token", "sessions", "1111")
-	newDir := filepath.Join(xdg, "scm-token", "sessions", "2222")
+	oldDir := filepath.Join(xdg, "permint", "sessions", "1111")
+	newDir := filepath.Join(xdg, "permint", "sessions", "2222")
 	for _, dir := range []string{oldDir, newDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)

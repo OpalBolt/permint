@@ -1,6 +1,6 @@
-# scm-token
+# permint
 
-scm-token mints one short-lived, scoped GitHub session token per agent
+permint mints one short-lived, scoped GitHub session token per agent
 launch, keeps it fresh through a detached Refresher, and revokes it when
 the Session ends. This is a quick readme for testing. The shared language
 lives in `docs/CONTEXT.md`, and the install proof in
@@ -9,21 +9,21 @@ lives in `docs/CONTEXT.md`, and the install proof in
 ## Build
 
 ```console
-$ go build ./cmd/scm-token
-$ ls scm-token
-scm-token
+$ go build ./cmd/permint
+$ ls permint
+permint
 ```
 
-The binary lands in the repo root as `scm-token`. To install it into
-`GOBIN`, run `go install ./cmd/scm-token`.
+The binary lands in the repo root as `permint`. To install it into
+`GOBIN`, run `go install ./cmd/permint`.
 
 ## Commands
 
-| Command                                    | What it does                                            |
-| ------------------------------------------ | ------------------------------------------------------- |
-| `scm-token session-start <pid> <repo-dir>` | Opens the Gate, mints, prints the Grant path            |
-| `scm-token session-stop <pid>`             | Kills the Refresher, revokes the token, removes Session |
-| `scm-token status [<pid>]`                 | Reports the newest Session, or one pid's                |
+| Command                                  | What it does                                            |
+| ---------------------------------------- | ------------------------------------------------------- |
+| `permint session-start <pid> <repo-dir>` | Opens the Gate, mints, prints the Grant path            |
+| `permint session-stop <pid>`             | Kills the Refresher, revokes the token, removes Session |
+| `permint status [<pid>]`                 | Reports the newest Session, or one pid's                |
 
 `session-start` prints one line on stdout: the Grant, the absolute path
 to the token file. The Launcher passes it to the sandbox as a single
@@ -32,12 +32,12 @@ to the token file. The Launcher passes it to the sandbox as a single
 ## What a mint needs
 
 - `XDG_RUNTIME_DIR` set and writable.
-- The repo's `.scratch/projectinfo.md` carries `token source: scm-token`.
+- The repo's `.scratch/projectinfo.md` carries `token source: permint`.
   Any other value, or a missing file, closes the Gate. The origin remote
   must point at `github.com`.
 - `bw` on PATH, with a session: `BW_SESSION` is set, or `bw unlock`
   succeeds.
-- A Bitwarden item named `scm-token/github.com`: the private key PEM in
+- A Bitwarden item named `permint/github.com`: the private key PEM in
   notes, plus `APP_ID` and `INSTALLATION_ID` fields.
 
 ## The GitHub App and repo enrollment
@@ -56,13 +56,13 @@ Make the App once, as the GitHub account owner:
    `INSTALLATION_ID` in fields.
 
 To enroll a repo, point its origin remote at `github.com` and set
-`token source: scm-token` in its `.scratch/projectinfo.md`. The Mint
+`token source: permint` in its `.scratch/projectinfo.md`. The Mint
 asks for no repo narrowing, so a Session token reaches every repo the
 installation covers.
 
 ## State on disk
 
-Everything lives under `$XDG_RUNTIME_DIR/scm-token`:
+Everything lives under `$XDG_RUNTIME_DIR/permint`:
 
 ```text
 secrets/          per-host cache of the Minting secret
@@ -80,6 +80,6 @@ sessions/<pid>/   github.com.token, expiry, refresher.pid, refresher.log
 
 ```console
 $ go test ./...
-?   github.com/OpalBolt/scm-token/cmd/scm-token      [no test files]
-ok  github.com/OpalBolt/scm-token/internal/scmtoken
+?   github.com/OpalBolt/permint/cmd/permint      [no test files]
+ok  github.com/OpalBolt/permint/internal/permint
 ```

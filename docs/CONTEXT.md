@@ -1,6 +1,6 @@
-# scm-token
+# permint
 
-scm-token mints one short-lived, scoped GitHub credential for a sandboxed
+permint mints one short-lived, scoped GitHub credential for a sandboxed
 coding agent, keeps it fresh while the session runs, and revokes it when
 the session ends. This is the shared language for the Go rewrite of
 `token.sh`.
@@ -9,7 +9,7 @@ the session ends. This is the shared language for the Go rewrite of
 
 **Gate**:
 The check of the `token source:` line in `.scratch/projectinfo.md`. Only
-the word `scm-token` opens it. A missing file, `none`, `TODO(owner)`, or
+the word `permint` opens it. A missing file, `none`, `TODO(owner)`, or
 any other value closes it. A closed gate never touches Bitwarden.
 _Avoid_: auth check, permission check
 

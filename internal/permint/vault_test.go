@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"errors"
@@ -88,12 +88,12 @@ func bwCalls(t *testing.T, log string) []string {
 }
 
 func cachePath(rt, name string) string {
-	return filepath.Join(rt, "scm-token", "secrets", name)
+	return filepath.Join(rt, "permint", "secrets", name)
 }
 
 func assertModes(t *testing.T, rt string) {
 	t.Helper()
-	for _, dir := range []string{filepath.Join(rt, "scm-token"), filepath.Join(rt, "scm-token", "secrets")} {
+	for _, dir := range []string{filepath.Join(rt, "permint"), filepath.Join(rt, "permint", "secrets")} {
 		fi, err := os.Stat(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -125,7 +125,7 @@ func TestLoadSecretWithSessionEnvSkipsUnlock(t *testing.T) {
 		t.Fatalf("secret = %+v", s)
 	}
 	calls := bwCalls(t, callLog)
-	if want := []string{"get item scm-token/github.com"}; !reflect.DeepEqual(calls, want) {
+	if want := []string{"get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("bw calls = %v, want %v", calls, want)
 	}
 	params, err := os.ReadFile(cachePath(rt, "github.com.params"))
@@ -154,7 +154,7 @@ func TestLoadSecretUnlocksOnceThenReadsWarmCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := bwCalls(t, callLog)
-	if want := []string{"unlock --raw", "get item scm-token/github.com"}; !reflect.DeepEqual(calls, want) {
+	if want := []string{"unlock --raw", "get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("bw calls = %v, want %v", calls, want)
 	}
 	sessions, err := os.ReadFile(filepath.Join(filepath.Dir(callLog), "sessions.log"))
@@ -211,15 +211,15 @@ func TestFillFailuresLeaveNoCache(t *testing.T) {
 		{"unlock prints nothing", itemJSON, func(t *testing.T) { t.Setenv("BW_FAKE_UNLOCK_EMPTY", "1") },
 			"no BW_SESSION and bw unlock failed"},
 		{"lookup fails", itemJSON, func(t *testing.T) { t.Setenv("BW_FAKE_LOOKUP_FAIL", "1") },
-			"bw lookup scm-token/github.com failed"},
-		{"empty notes", `{"notes": ""}`, nil, "bw item scm-token/github.com has no notes"},
-		{"missing notes", `{"fields": []}`, nil, "bw item scm-token/github.com has no notes"},
+			"bw lookup permint/github.com failed"},
+		{"empty notes", `{"notes": ""}`, nil, "bw item permint/github.com has no notes"},
+		{"missing notes", `{"fields": []}`, nil, "bw item permint/github.com has no notes"},
 		{"unreadable fields", `{"notes": "x", "fields": "nope"}`, nil,
-			"bw item scm-token/github.com has unreadable fields"},
+			"bw item permint/github.com has unreadable fields"},
 		{"no APP_ID", `{"notes": "x", "fields": [{"name": "INSTALLATION_ID", "value": "5678"}]}`, nil,
-			"bw item scm-token/github.com has no APP_ID field"},
+			"bw item permint/github.com has no APP_ID field"},
 		{"no INSTALLATION_ID", `{"notes": "x", "fields": [{"name": "APP_ID", "value": "1234"}]}`, nil,
-			"bw item scm-token/github.com has no INSTALLATION_ID field"},
+			"bw item permint/github.com has no INSTALLATION_ID field"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,7 +232,7 @@ func TestFillFailuresLeaveNoCache(t *testing.T) {
 			} else if err.Error() != tc.want {
 				t.Fatalf("err = %q, want %q", err, tc.want)
 			}
-			if _, err := os.Stat(filepath.Join(rt, "scm-token", "secrets")); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Stat(filepath.Join(rt, "permint", "secrets")); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("no cache dir expected after failed fill, got %v", err)
 			}
 		})
@@ -243,7 +243,7 @@ func TestFillFailuresLeaveNoCache(t *testing.T) {
 // next mint sees a cold Cache.
 func TestFailedSecretWriteRemovesParams(t *testing.T) {
 	_, rt := fakeBW(t, itemJSON)
-	if err := os.MkdirAll(filepath.Join(rt, "scm-token", "secrets"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(rt, "permint", "secrets"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// a directory at the secret path makes the secret write fail while
@@ -283,8 +283,8 @@ func TestPartialWriteHeals(t *testing.T) {
 	// the heal re-runs `bw get item`; the session key is already held
 	// for the process, so unlock does not run twice
 	calls := bwCalls(t, callLog)
-	if want := []string{"unlock --raw", "get item scm-token/github.com",
-		"get item scm-token/github.com"}; !reflect.DeepEqual(calls, want) {
+	if want := []string{"unlock --raw", "get item permint/github.com",
+		"get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("bw calls = %v, want %v", calls, want)
 	}
 }

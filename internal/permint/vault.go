@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"encoding/json"
@@ -100,7 +100,7 @@ func (v *Vault) fill(root, host string) error {
 // child's environment. The item's notes hold the private key PEM
 // verbatim; the APP_ID and INSTALLATION_ID fields hold the ids.
 func (v *Vault) lookup(key, host string) (Secret, error) {
-	item := "scm-token/" + host
+	item := "permint/" + host
 	cmd := exec.Command("bw", "get", "item", item)
 	cmd.Env = append(os.Environ(), "BW_SESSION="+key)
 	out, err := cmd.Output()
@@ -168,13 +168,13 @@ func readCache(root, host string) (Secret, error) {
 	}, nil
 }
 
-// runtimeRoot is $XDG_RUNTIME_DIR/scm-token, the Cache root.
+// runtimeRoot is $XDG_RUNTIME_DIR/permint, the Cache root.
 func runtimeRoot() (string, error) {
 	dir := os.Getenv("XDG_RUNTIME_DIR")
 	if dir == "" {
 		return "", fmt.Errorf("XDG_RUNTIME_DIR is not set")
 	}
-	return filepath.Join(dir, "scm-token"), nil
+	return filepath.Join(dir, "permint"), nil
 }
 
 // writeCacheFile creates path with data at 0600; the explicit Chmod

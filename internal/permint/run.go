@@ -1,4 +1,4 @@
-package scmtoken
+package permint
 
 import (
 	"context"
@@ -77,7 +77,7 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "scm-token",
+		Use:   "permint",
 		Short: "Mint one short-lived, scoped GitHub Session token per agent launch",
 		// run owns the printing and the exit codes.
 		SilenceUsage:  true,
@@ -87,7 +87,7 @@ func newRoot() *cobra.Command {
 		Args: usageArgs(cobra.ArbitraryArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
-				return usageError{cmd: cmd, err: errors.New(`unknown command for "scm-token"`)}
+				return usageError{cmd: cmd, err: errors.New(`unknown command for "permint"`)}
 			}
 			return usageError{cmd: cmd, err: fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())}
 		},
@@ -200,7 +200,7 @@ func sessionStart(pid, repo string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// createRuntime lays out $XDG_RUNTIME_DIR/scm-token with secrets/ and
+// createRuntime lays out $XDG_RUNTIME_DIR/permint with secrets/ and
 // sessions/<pid>/: an unset XDG_RUNTIME_DIR or an unwritable dir is a
 // tokenless launch, never a mint failure. The pid is already guarded.
 func createRuntime(pid string, stderr io.Writer) bool {
@@ -209,7 +209,7 @@ func createRuntime(pid string, stderr io.Writer) bool {
 		fmt.Fprintln(stderr, "token: gate closed — XDG_RUNTIME_DIR is unset")
 		return false
 	}
-	runtime := filepath.Join(xdg, "scm-token")
+	runtime := filepath.Join(xdg, "permint")
 	err := os.MkdirAll(filepath.Join(runtime, "secrets"), 0o700)
 	if err == nil {
 		err = os.MkdirAll(filepath.Join(runtime, "sessions", pid), 0o700)
@@ -271,7 +271,7 @@ func sessionStatus(pid string, stdout, stderr io.Writer) int {
 // newestSession picks the newest session directory by mtime — pids are
 // not monotonic.
 func newestSession() (string, bool) {
-	sessions := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "scm-token", "sessions")
+	sessions := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "permint", "sessions")
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
 		return "", false
@@ -293,5 +293,5 @@ func newestSession() (string, bool) {
 // guarded. An unset XDG_RUNTIME_DIR leaves a relative path that does not
 // exist, as in the shell.
 func sessionDir(pid string) string {
-	return filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "scm-token", "sessions", pid)
+	return filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "permint", "sessions", pid)
 }
