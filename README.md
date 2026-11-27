@@ -40,6 +40,26 @@ to the token file. The Launcher passes it to the sandbox as a single
 - A Bitwarden item named `scm-token/github.com`: the private key PEM in
   notes, plus `APP_ID` and `INSTALLATION_ID` fields.
 
+## The GitHub App and repo enrollment
+
+Make the App once, as the GitHub account owner:
+
+1. Settings → Developer settings → GitHub Apps → New GitHub App.
+2. Grant the three permissions the Mint asks for: Contents, Pull
+   requests, and Issues, each Read and write. The webhook can stay off.
+3. Generate a private key (the PEM download) and note the App ID from
+   the same page.
+4. Install the App on the account or org, on the repos it should reach.
+   The install page URL ends in the Installation ID:
+   `https://github.com/settings/installations/<ID>`.
+5. Fill the Bitwarden item: the PEM in notes, `APP_ID` and
+   `INSTALLATION_ID` in fields.
+
+To enroll a repo, point its origin remote at `github.com` and set
+`token source: scm-token` in its `.scratch/projectinfo.md`. The Mint
+asks for no repo narrowing, so a Session token reaches every repo the
+installation covers.
+
 ## State on disk
 
 Everything lives under `$XDG_RUNTIME_DIR/scm-token`:
