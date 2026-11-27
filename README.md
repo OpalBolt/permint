@@ -18,7 +18,8 @@ The binary lands in the repo root as `permint`. To install it into
 `GOBIN`, run `go install ./cmd/permint`.
 
 Run `mise run demo` for a live walkthrough in person: the closed
-paths with their one-line errors, then a real mint, status, and revoke.
+paths with their one-line errors, then a real mint, status, the
+agent's ai-usage, and revoke.
 With `mise run demo -- --issue`, the minted token proves itself: an
 issue write fails before the mint, succeeds with the token, and fails
 again with the same token after the revoke.

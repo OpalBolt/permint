@@ -4,8 +4,9 @@
 # The error tour comes first — permint's closed paths, no Bitwarden, no
 # GitHub, nothing written. Then a live mint on a throwaway enrolled
 # repo: real Bitwarden, real api.github.com, one real 1h token, then
-# status, then the revoke. A failed mint is not a failed demo: the
-# one-line error it prints is exactly the behavior worth seeing.
+# status and the agent's ai-usage, then the revoke. A failed mint is
+# not a failed demo: the one-line error it prints is exactly the
+# behavior worth seeing.
 #
 # --issue (mise run demo -- --issue) proves the token live: an issue
 # write fails before the mint, succeeds with the minted token, and
@@ -125,6 +126,10 @@ note "a non-pid never reaches a path"
 run "$bin" status
 note "no pid → the newest Session, never a token value (exit 1 when there is none)"
 
+run "$bin" ai-usage
+note "the agent's probe: the full guide with a live Session,"
+note "the one line that names the cause without one (exit 1)"
+
 run "$bin" session-stop "$dead_pid"
 note "cleanup never fails a launch: exit 0"
 
@@ -167,6 +172,9 @@ if [ -n "$token_file" ]; then
 		note "at expiry minus 10 minutes and re-mints; status reports all of it:"
 	fi
 	run "$bin" status "$pid"
+	run "$bin" ai-usage "$pid"
+	note "the agent's half of the contract: the Grant path and the write recipe —"
+	note "the --issue proof below follows that recipe, with curl so it needs no gh"
 	if [ "$want_issue" = 1 ]; then
 		printf '\n$ curl -X POST api.github.com/repos/%s/issues   (with the minted token)\n' "$slug"
 		issue_post "$t"
