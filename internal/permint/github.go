@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
@@ -40,7 +41,7 @@ var mintedPermissions = &github.InstallationPermissions{
 // Mint exchanges the Host's Minting secret for a fresh Session token:
 // an RS256 App JWT (ghinstallation) signs the POST to the
 // installation-token endpoint with the three permissions and the one
-// Repo scope narrowed; GitHub 422s a slug the installation does not
+// Repo scope narrowed; GitHub 422s a repo the installation does not
 // cover, so the mint itself fails closed. Never `gh token generate`.
 func (f *githubForge) Mint(ctx context.Context, host, slug string) (string, time.Time, error) {
 	secret, err := f.vault.LoadSecret(host)
@@ -68,9 +69,10 @@ func (f *githubForge) Mint(ctx context.Context, host, slug string) (string, time
 	tok, _, err := client.Apps.CreateInstallationToken(ctx, installationID,
 		&github.InstallationTokenOptions{
 			Permissions: mintedPermissions,
-			// the slug is the Repo scope; an empty slug 422s at GitHub —
-			// never a broad token
-			Repositories: []string{slug},
+			// GitHub resolves repositories as bare names within the
+			// installation's account — an owner/name slug 422s as a
+			// repo that does not exist
+			Repositories: []string{slug[strings.LastIndexByte(slug, '/')+1:]},
 		})
 	if err != nil {
 		return "", time.Time{}, err

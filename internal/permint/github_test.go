@@ -139,8 +139,8 @@ func TestMintRequestShape(t *testing.T) {
 	if !reflect.DeepEqual(minted.Permissions, want) {
 		t.Errorf("permissions = %v, want %v", minted.Permissions, want)
 	}
-	if !reflect.DeepEqual(minted.Repositories, []string{"o/r"}) {
-		t.Errorf("repositories = %v, want [o/r]", minted.Repositories)
+	if !reflect.DeepEqual(minted.Repositories, []string{"r"}) {
+		t.Errorf("repositories = %v, want [r] — the bare name, not the owner/name slug", minted.Repositories)
 	}
 	if len(minted.RepositoryIDs) != 0 || strings.Contains(string(req.body), "repository_ids") {
 		t.Errorf("body = %s, want no repository_ids", req.body)
