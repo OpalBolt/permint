@@ -172,7 +172,7 @@ func sessionStart(pid, repo string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "token: session-start — pid %s is not a pid\n", pid)
 		return 0
 	}
-	host, reason, open := gate(repo)
+	host, slug, reason, open := gate(repo)
 	if !open {
 		fmt.Fprintf(stderr, "token: gate closed — %s\n", reason)
 		return 0
@@ -180,7 +180,7 @@ func sessionStart(pid, repo string, stdout, stderr io.Writer) int {
 	if !createRuntime(pid, stderr) {
 		return 0
 	}
-	token, expiry, err := mintForge.Mint(context.Background(), host)
+	token, expiry, err := mintForge.Mint(context.Background(), host, slug)
 	if err != nil {
 		fmt.Fprintf(stderr, "token: mint failed — %s\n", err)
 		return 1

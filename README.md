@@ -17,6 +17,9 @@ permint
 The binary lands in the repo root as `permint`. To install it into
 `GOBIN`, run `go install ./cmd/permint`.
 
+Run `mise run demo` for a live walkthrough in person: the closed
+paths with their one-line errors, then a real mint, status, and revoke.
+
 ## Commands
 
 | Command                                  | What it does                                            |
@@ -57,8 +60,10 @@ Make the App once, as the GitHub account owner:
 
 To enroll a repo, point its origin remote at `github.com` and set
 `token source: permint` in its `.scratch/projectinfo.md`. The Mint
-asks for no repo narrowing, so a Session token reaches every repo the
-installation covers.
+narrows the token to the repo the origin remote names. A Session
+token reaches that repo and no other the installation covers. GitHub
+rejects the mint when the installation does not cover the named repo,
+and the launch fails with one stderr line.
 
 ## State on disk
 

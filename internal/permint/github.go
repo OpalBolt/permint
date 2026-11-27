@@ -15,7 +15,7 @@ import (
 // Forge is the seam the Session lifecycle hangs on: Mint at launch,
 // Revoke at stop. GitHub is the only Forge in v1.
 type Forge interface {
-	Mint(ctx context.Context, host string) (token string, expiry time.Time, err error)
+	Mint(ctx context.Context, host, slug string) (token string, expiry time.Time, err error)
 	Revoke(ctx context.Context, host, token string) error
 }
 
@@ -28,8 +28,9 @@ type githubForge struct {
 	baseURL string
 }
 
-// mintedPermissions is the promise docs/tokens.md makes: these three
-// and nothing else. The mint call is where the promise becomes true.
+// mintedPermissions is the promise README's setup section makes: these
+// three and nothing else. The mint call is where the promise becomes
+// true.
 var mintedPermissions = &github.InstallationPermissions{
 	Contents:     github.Ptr("write"),
 	PullRequests: github.Ptr("write"),
@@ -38,9 +39,10 @@ var mintedPermissions = &github.InstallationPermissions{
 
 // Mint exchanges the Host's Minting secret for a fresh Session token:
 // an RS256 App JWT (ghinstallation) signs the POST to the
-// installation-token endpoint with the three permissions narrowed and
-// no repository_ids. Never `gh token generate`.
-func (f *githubForge) Mint(ctx context.Context, host string) (string, time.Time, error) {
+// installation-token endpoint with the three permissions and the one
+// Repo scope narrowed; GitHub 422s a slug the installation does not
+// cover, so the mint itself fails closed. Never `gh token generate`.
+func (f *githubForge) Mint(ctx context.Context, host, slug string) (string, time.Time, error) {
 	secret, err := f.vault.LoadSecret(host)
 	if err != nil {
 		return "", time.Time{}, err
@@ -64,7 +66,12 @@ func (f *githubForge) Mint(ctx context.Context, host string) (string, time.Time,
 		return "", time.Time{}, err
 	}
 	tok, _, err := client.Apps.CreateInstallationToken(ctx, installationID,
-		&github.InstallationTokenOptions{Permissions: mintedPermissions})
+		&github.InstallationTokenOptions{
+			Permissions: mintedPermissions,
+			// the slug is the Repo scope; an empty slug 422s at GitHub —
+			// never a broad token
+			Repositories: []string{slug},
+		})
 	if err != nil {
 		return "", time.Time{}, err
 	}

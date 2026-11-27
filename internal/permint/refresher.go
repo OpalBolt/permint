@@ -31,11 +31,12 @@ const (
 )
 
 // refresher is the detached wake loop: one absolute deadline per wake —
-// Expiry−600s with a 1s floor — then the session check, the Host
-// re-derive from the repo, the re-mint, the rewrite. A gone Session dir
-// ends the process with exit 0; a failed re-mint keeps the old token,
-// logs one line, and retries after 60s. Nothing here may reach the TTY:
-// the spawn redirects stdout and stderr to the refresher log.
+// Expiry−600s with a 1s floor — then the session check, the Host and
+// Repo scope re-derive from the repo, the re-mint, the rewrite. A gone
+// Session dir ends the process with exit 0; a failed re-mint keeps the
+// old token, logs one line, and retries after 60s. Nothing here may
+// reach the TTY: the spawn redirects stdout and stderr to the refresher
+// log.
 func refresher(pid, repo, expiry string, stderr io.Writer) int {
 	if !isPid(pid) {
 		fmt.Fprintf(stderr, "token: _refresher — pid %s is not a pid\n", pid)
@@ -57,13 +58,13 @@ func refresher(pid, repo, expiry string, stderr io.Writer) int {
 			if info, err := os.Stat(sessionDir(pid)); err != nil || !info.IsDir() {
 				return 0 // the Session is gone — that is the whole process
 			}
-			host, err := hostFromRepo(repo)
+			host, slug, err := hostAndSlugFromRepo(repo)
 			if err != nil {
 				refresherFailed(stderr, err)
 				sleep(refresherRetry)
 				continue
 			}
-			token, minted, err := mintForge.Mint(context.Background(), host)
+			token, minted, err := mintForge.Mint(context.Background(), host, slug)
 			if err != nil {
 				refresherFailed(stderr, err)
 				sleep(refresherRetry)

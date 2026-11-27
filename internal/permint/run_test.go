@@ -232,6 +232,8 @@ func TestSessionStartFailedMint(t *testing.T) {
 		setup  func(t *testing.T)
 	}{
 		{"server 500", http.StatusInternalServerError, `{"message":"nope"}`, nil},
+		{"server 422 — repo outside the installation", http.StatusUnprocessableEntity,
+			`{"message":"The repository was not found or is not accessible to the installation."}`, nil},
 		{"corrupted expiry", http.StatusCreated, `{"token":"t","expires_at":"not-a-timestamp"}`, nil},
 		{"missing expiry", http.StatusCreated, `{"token":"t"}`, nil},
 		{"bw lookup fails", http.StatusCreated, `{"token":"t"}`, func(t *testing.T) { t.Setenv("BW_FAKE_LOOKUP_FAIL", "1") }},

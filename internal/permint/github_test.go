@@ -84,12 +84,13 @@ func decodeJWTPart(t *testing.T, part string) map[string]any {
 }
 
 // Mint must POST to the installation-token endpoint with the RS256 App
-// JWT as Bearer, the three permissions narrowed, no repository_ids.
+// JWT as Bearer, the three permissions and the one Repo scope narrowed,
+// no repository_ids.
 func TestMintRequestShape(t *testing.T) {
 	srv, got := mintServer(t, http.StatusCreated,
 		`{"token":"lgh-token","expires_at":"2026-11-26T21:38:00Z"}`)
 	forge := forgeWith(t, srv)
-	token, expiry, err := forge.Mint(context.Background(), "github.com")
+	token, expiry, err := forge.Mint(context.Background(), "github.com", "o/r")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +129,7 @@ func TestMintRequestShape(t *testing.T) {
 	}
 	var minted struct {
 		Permissions   map[string]string `json:"permissions"`
+		Repositories  []string          `json:"repositories"`
 		RepositoryIDs []int64           `json:"repository_ids"`
 	}
 	if err := json.Unmarshal(req.body, &minted); err != nil {
@@ -136,6 +138,9 @@ func TestMintRequestShape(t *testing.T) {
 	want := map[string]string{"contents": "write", "pull_requests": "write", "issues": "write"}
 	if !reflect.DeepEqual(minted.Permissions, want) {
 		t.Errorf("permissions = %v, want %v", minted.Permissions, want)
+	}
+	if !reflect.DeepEqual(minted.Repositories, []string{"o/r"}) {
+		t.Errorf("repositories = %v, want [o/r]", minted.Repositories)
 	}
 	if len(minted.RepositoryIDs) != 0 || strings.Contains(string(req.body), "repository_ids") {
 		t.Errorf("body = %s, want no repository_ids", req.body)
@@ -179,7 +184,7 @@ func TestMintCorruptedExpiry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := mintServer(t, http.StatusCreated, tc.response)
 			forge := forgeWith(t, srv)
-			token, expiry, err := forge.Mint(context.Background(), "github.com")
+			token, expiry, err := forge.Mint(context.Background(), "github.com", "o/r")
 			if err == nil {
 				t.Fatalf("token %q expiry %v: want error", token, expiry)
 			}

@@ -38,9 +38,15 @@ One agent launch, keyed by pid. Owns the `sessions/<pid>/` directory:
 token file, expiry, refresher state.
 _Avoid_: run, login
 
+**Repo scope**:
+The one repo (an `owner/name` parsed from the origin remote) a Session
+token can touch. A token minted for one repo reaches no other, even
+inside the same installation.
+_Avoid_: narrowing, restriction, filtering
+
 **Session token**:
-The short-lived installation token in `sessions/<pid>/<host>.token`. The
-only file the sandbox ever reads.
+The short-lived installation token in `sessions/<pid>/<host>.token`,
+narrowed to the Repo scope. The only file the sandbox ever reads.
 _Avoid_: PAT, credential
 
 **Expiry**:

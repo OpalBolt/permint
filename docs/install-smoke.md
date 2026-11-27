@@ -83,15 +83,20 @@ nothing on stdout, exit 1 — exactly the smoke above.
 ### Real mint round-trip
 
 Needs the GitHub App (three permissions: contents write, pull
-requests write, issues write) and the Bitwarden item
-`permint/github.com` with the PEM, `APP_ID`, and
-`INSTALLATION_ID`. Then, against a real repo directory:
+requests write, issues write) covering two private repos, and the
+Bitwarden item `permint/github.com` with the PEM, `APP_ID`, and
+`INSTALLATION_ID`. Then, against one repo's directory:
 
 ```console
 permint session-start <pid> <repo-dir>   # prints the Grant path
+GH_TOKEN=$(cat <grant>) gh api repos/<second-repo>   # 404: the token stays in its repo
 permint status                            # shows a live Session
 permint session-stop <pid>                # revokes and cleans up
 ```
+
+The `gh api` line proves the narrowing: the mint reaches only the
+repo the origin remote names, so the second repo answers 404 even
+though the installation covers it.
 
 `bw unlock` prompts on your side of the sandbox; have the Bitwarden
 key ready.

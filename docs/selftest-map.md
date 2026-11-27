@@ -14,15 +14,16 @@ helpers are `stopRefresher`, `waitFor` and `childGone`.
 
 ## The gate
 
-| Selftest assertion                                                 | Go twin                                                |
-| ------------------------------------------------------------------ | ------------------------------------------------------ |
-| `closed 'missing projectinfo'` — exit 0, no stdout                 | `TestGateClosed`/“no projectinfo” (gate_test.go)       |
-| `closed 'token source none'`                                       | `TestGateClosed`/“none”                                |
-| `closed 'unknown token source'` (`TODO(owner)`)                    | `TestGateClosed`/“TODO placeholder”                    |
-| “a closed gate called bw” — bw never runs on any closed case       | `TestGateClosed` asserts `assertNoBW` in every case    |
-| `closed 'no origin remote'` — exit 0, a stderr line                | `TestGateClosed`/“no origin remote”                    |
-| “no origin remote built the layout” — no runtime dir               | `TestGateClosedBuildsNoLayout` (gate*test.go) \_added* |
-| “unknown Host left a session file” — nothing for `git.example.org` | `TestGateClosedBuildsNoLayout`/“unknown host” _added_  |
+| Selftest assertion                                                 | Go twin                                                               |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `closed 'missing projectinfo'` — exit 0, no stdout                 | `TestGateClosed`/“no projectinfo” (gate_test.go)                      |
+| `closed 'token source none'`                                       | `TestGateClosed`/“none”                                               |
+| `closed 'unknown token source'` (`TODO(owner)`)                    | `TestGateClosed`/“TODO placeholder”                                   |
+| “a closed gate called bw” — bw never runs on any closed case       | `TestGateClosed` asserts `assertNoBW` in every case                   |
+| `closed 'no origin remote'` — exit 0, a stderr line                | `TestGateClosed`/“no origin remote”                                   |
+| “no origin remote built the layout” — no runtime dir               | `TestGateClosedBuildsNoLayout` (gate*test.go) \_added*                |
+| “unknown Host left a session file” — nothing for `git.example.org` | `TestGateClosedBuildsNoLayout`/“unknown host” _added_                 |
+| “no owner/name in the origin url” — closed, one line               | `TestGateClosed`/“host without a slug”, “single path segment” _added_ |
 
 `TestGateClosedBuildsNoLayout` walks the three file-creating outcomes
 (missing projectinfo, no origin, unknown Host) against one shared
@@ -121,9 +122,14 @@ pid guards on every command (`TestSessionStartPidGuard`, `TestSessionStopClosed`
 (`TestSessionStartRuntimeDir`); params written before the secret, a
 failed secret write removing the params, and a partial write healing
 (`TestFillWritesParamsBeforeSecret`, `TestFailedSecretWriteRemovesParams`,
-`TestPartialWriteHeals`); the mint request shape — RS256 JWT, `iss` =
-App ID, exactly the three promised permissions, no `repository_ids`
-(`TestMintRequestShape`); a stale refresher pid skipped silently
+`TestPartialWriteHeals`); the slug parse — both remote forms, the
+.git suffix dropped, malformed urls closing the Gate
+(`TestHostAndSlugFromURL`); the mint request shape — RS256 JWT, `iss` =
+App ID, exactly the three promised permissions, the one owner/name in
+`repositories`, no `repository_ids`
+(`TestMintRequestShape`); a repo the installation does not cover
+failing the mint with GitHub's own 422
+(`TestSessionStartFailedMint`/“server 422”); a stale refresher pid skipped silently
 (`TestSessionStopStaleRefresherPid`); a token file whose Host has no
 forge (`TestSessionStopNoForge`); a remote changed mid-session
 (`TestRefresherChildRemoteChanged`); a same-pid restart killing the old

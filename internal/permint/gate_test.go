@@ -106,6 +106,8 @@ func TestGateClosed(t *testing.T) {
 		{"hostless url", "token source: permint", "file:///tmp/x", "no Host in origin url file:///tmp/x"},
 		{"unknown host scp", "token source: permint", "git@gitlab.com:o/r.git", "no forge for Host gitlab.com"},
 		{"unknown host url", "token source: permint", "https://gitlab.example.com/o/r.git", "no forge for Host gitlab.example.com"},
+		{"host without a slug", "token source: permint", "https://github.com", "no owner/name in origin url https://github.com"},
+		{"single path segment", "token source: permint", "https://github.com/o", "no owner/name in origin url https://github.com/o"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -207,6 +209,29 @@ func TestSessionStartRuntimeDir(t *testing.T) {
 			"token: gate closed — cannot create "+filepath.Join(xdg, "permint"))
 		assertNoBW(t, marker)
 	})
+}
+
+// The slug parse: both remote forms, the .git suffix dropped, and the
+// malformed shapes that close the Gate.
+func TestHostAndSlugFromURL(t *testing.T) {
+	cases := []struct{ url, host, slug string }{
+		{"https://github.com/o/r", "github.com", "o/r"},
+		{"https://github.com/o/r.git", "github.com", "o/r"},
+		{"ssh://git@github.com/o/r.git", "github.com", "o/r"},
+		{"git@github.com:o/r.git", "github.com", "o/r"},
+		{"git@github.com:o/r", "github.com", "o/r"},
+		{"https://user@github.com/o/r.git", "github.com", "o/r"},
+		{"https://gitlab.com/o/r.git", "gitlab.com", "o/r"},
+		{"https://github.com", "github.com", ""},
+		{"https://github.com/", "github.com", ""},
+		{"git@github.com:o", "github.com", ""},
+		{"https://github.com/o/r/extra", "github.com", "o/r"},
+	}
+	for _, tc := range cases {
+		if host, slug := hostAndSlugFromURL(tc.url); host != tc.host || slug != tc.slug {
+			t.Errorf("hostAndSlugFromURL(%q) = %q, %q; want %q, %q", tc.url, host, slug, tc.host, tc.slug)
+		}
+	}
 }
 
 func TestSessionStartPidGuard(t *testing.T) {
