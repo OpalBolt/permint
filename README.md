@@ -19,6 +19,9 @@ The binary lands in the repo root as `permint`. To install it into
 
 Run `mise run demo` for a live walkthrough in person: the closed
 paths with their one-line errors, then a real mint, status, and revoke.
+With `mise run demo -- --issue`, the minted token proves itself: an
+issue write fails before the mint, succeeds with the token, and fails
+again with the same token after the revoke.
 
 ## Commands
 

@@ -1,0 +1,30 @@
+# permint — mise tasks. `mise tasks` lists them, `mise run <task>` runs one.
+# Go itself comes from PATH; no [tools] section so a custom Go build stays in charge.
+
+[tasks.build]
+description = "Build the permint binary into the repo root"
+run = "go build -o permint ./cmd/permint"
+
+[tasks.install]
+description = "Install permint into GOBIN"
+run = "go install ./cmd/permint"
+
+[tasks.test]
+description = "Run all tests"
+run = "go test ./..."
+
+[tasks.lint]
+description = "go vet across the repo"
+run = "go vet ./..."
+
+[tasks.fmt]
+description = "gofmt the whole repo"
+run = "gofmt -w ."
+
+[tasks.clean]
+description = "Remove the built binary"
+run = "rm -f permint"
+
+[tasks.demo]
+description = "Live walkthrough: closed paths, a real mint, and the revoke"
+run = "bash scripts/demo.sh"
