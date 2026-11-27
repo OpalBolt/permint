@@ -30,10 +30,17 @@ again with the same token after the revoke.
 | `permint session-start <pid> <repo-dir>` | Opens the Gate, mints, prints the Grant path            |
 | `permint session-stop <pid>`             | Kills the Refresher, revokes the token, removes Session |
 | `permint status [<pid>]`                 | Reports the newest Session, or one pid's                |
+| `permint ai-usage [<pid>]`               | Tells the agent its Grant path and how to use the token |
 
 `session-start` prints one line on stdout: the Grant, the absolute path
 to the token file. The Launcher passes it to the sandbox as a single
 `--read-file`.
+
+`ai-usage` prints the agent's half of the contract: what the Session
+token is, the Grant path, and how to use it to write to GitHub — the
+`gh` form when `gh` is on PATH, the raw API form when it is not, and
+the one-repo scope. It never prints the token value. No Session is
+one stderr line that names the cause, exit 1.
 
 ## What a mint needs
 
@@ -81,7 +88,8 @@ sessions/<pid>/   github.com.token, expiry, refresher.pid, refresher.log
 
 - `0` — nothing to do, the launch stays tokenless: a closed Gate, a
   non-pid, session-stop cleanup.
-- `1` — the action failed: the mint failed, or status found no Session.
+- `1` — the action failed: the mint failed, or status or ai-usage found
+  no Session.
 - `2` — a usage error: an unknown command, a wrong argument count.
 
 ## Development

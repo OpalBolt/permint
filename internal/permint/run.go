@@ -128,6 +128,18 @@ func newRoot() *cobra.Command {
 			return finish(sessionStatus(pid, cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	})
+	root.AddCommand(&cobra.Command{
+		Use:   "ai-usage [<pid>]",
+		Short: "tell the agent its Grant path and how to use the token",
+		Args:  usageArgs(cobra.RangeArgs(0, 1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			pid := ""
+			if len(args) > 0 {
+				pid = args[0]
+			}
+			return finish(aiUsage(pid, cmd.OutOrStdout(), cmd.ErrOrStderr()))
+		},
+	})
 	loop := &cobra.Command{
 		Use:    "_refresher <pid> <repo-dir> <expiry>",
 		Short:  "the detached re-mint loop, spawned by session-start",
@@ -265,6 +277,43 @@ func sessionStatus(pid string, stdout, stderr io.Writer) int {
 		}
 	}
 	printStatus(dir, stdout)
+	return 0
+}
+
+// aiUsage answers the two questions a sandboxed agent asks: do I hold
+// a Session token, and how do I use it. One guide on stdout, addressed
+// to the agent, carrying the Grant path but never the token value.
+// Every miss is one stderr line that names the cause, exit 1 —
+// status's contract, with the why spelled out.
+func aiUsage(pid string, stdout, stderr io.Writer) int {
+	var dir string
+	if pid != "" {
+		if !isPid(pid) {
+			fmt.Fprintf(stderr, "token: ai-usage — pid %s is not a pid\n", pid)
+			return 1
+		}
+		if info, err := os.Stat(sessionDir(pid)); err != nil || !info.IsDir() {
+			fmt.Fprintf(stderr, "token: ai-usage — no session for pid %s\n", pid)
+			return 1
+		}
+		dir = sessionDir(pid)
+	} else {
+		if os.Getenv("XDG_RUNTIME_DIR") == "" {
+			fmt.Fprintln(stderr, "token: ai-usage — XDG_RUNTIME_DIR is unset, no Session can exist here")
+			return 1
+		}
+		var ok bool
+		if dir, ok = newestSession(); !ok {
+			fmt.Fprintln(stderr, "token: ai-usage — no session: this launch is tokenless (closed Gate or failed Mint)")
+			return 1
+		}
+	}
+	grant := firstTokenFile(dir)
+	if grant == "" {
+		fmt.Fprintln(stderr, "token: ai-usage — the Session holds no token file (failed Mint)")
+		return 1
+	}
+	printAIUsage(grant, stdout)
 	return 0
 }
 

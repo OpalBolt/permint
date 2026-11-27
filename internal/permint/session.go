@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,6 +74,59 @@ func printStatus(dir string, stdout io.Writer) {
 			fmt.Fprintln(stdout, last)
 		}
 	}
+}
+
+// lookGh is the gh-on-PATH check; a seam so tests can show and hide
+// the gh section of the agent guide.
+var lookGh = exec.LookPath
+
+// firstTokenFile is the first regular *.token file in a Session dir —
+// the Grant. An empty name means the Session holds no token file.
+func firstTokenFile(dir string) string {
+	matches, _ := filepath.Glob(filepath.Join(dir, "*.token"))
+	for _, m := range matches {
+		if info, err := os.Stat(m); err == nil && info.Mode().IsRegular() {
+			return m
+		}
+	}
+	return ""
+}
+
+// printAIUsage writes the agent-facing guide: what the Session token
+// is, where the Grant sits, and how to use it to make data in GitHub.
+// It prints the Grant path, never the token value. gh on PATH picks
+// the gh form; without gh, the raw API form.
+func printAIUsage(grant string, stdout io.Writer) {
+	var how string
+	if _, err := lookGh("gh"); err == nil {
+		how = fmt.Sprintf(`gh is on PATH — the token rides in GH_TOKEN:
+  GH_TOKEN="$(cat %s)" gh issue create --repo <owner>/<repo> --title "..."
+  GH_TOKEN="$(cat %s)" gh pr create --repo <owner>/<repo> --fill
+`, grant, grant)
+	} else {
+		how = fmt.Sprintf(`GitHub API (Issues, Pull requests, Contents — read+write):
+  curl -H "Authorization: Bearer $(cat %s)" \
+    https://api.github.com/repos/<owner>/<repo>/issues \
+    -d '{"title":"..."}'
+`, grant)
+	}
+	fmt.Fprintf(stdout, `permint — GitHub session token, for this agent
+
+What: a short-lived GitHub installation token,
+      scoped to exactly one repo.
+Where: %s
+      (one line, the token, plus a trailing newline — strip it;
+      a Refresher rotates the file, so re-read it before each use)
+
+%s
+git push:
+  git push https://x-access-token:$(cat %s)@github.com/<owner>/<repo>.git HEAD
+  (one push at a time; never store the token in a remote URL)
+
+Rules: reaches only the repo the origin remote names.
+       Never echo the token value.
+       Time left: permint status.
+`, grant, how, grant)
 }
 
 // killRefresher SIGTERMs the Session's Refresher — the same signal and
