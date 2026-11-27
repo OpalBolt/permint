@@ -34,14 +34,41 @@ again with the same token after the revoke.
 | `permint ai-usage [<pid>]`               | Tells the agent its Grant path and how to use the token |
 
 `session-start` prints one line on stdout: the Grant, the absolute path
-to the token file. The Launcher passes it to the sandbox as a single
-`--read-file`.
+to the token file. The Launcher hands it to the sandbox — see
+[The sandbox contract](#the-sandbox-contract).
 
 `ai-usage` prints the agent's half of the contract: what the Session
 token is, the Grant path, and how to use it to write to GitHub — the
 `gh` form when `gh` is on PATH, the raw API form when it is not, and
 the one-repo scope. It never prints the token value. No Session is
-one stderr line that names the cause, exit 1.
+one stderr line that names the cause, exit 1. `ai-usage` uses
+`PERMINT_GRANT` when the Launcher set it, so it works inside a
+per-file sandbox.
+
+## The sandbox contract
+
+A per-file sandbox cannot list `sessions/`, so discovery fails inside
+it. A Launcher wires the Grant instead: export `PERMINT_GRANT` with
+the path `session-start` printed, and grant the sandbox read on the
+Grant, its `expiry`, and its `refresher.pid`. permint then uses the
+env var directly instead of listing. `ai-usage` needs the env var and
+the Grant read; `status` is complete only with `expiry` and
+`refresher.pid` — without them it prints dashes, never lies.
+
+With nono:
+
+```sh
+grant="$(permint session-start "$$" "$repo")"
+PERMINT_GRANT="$grant" nono run \
+  --read-file "$grant" \
+  --read-file "$(dirname "$grant")/expiry" \
+  --read-file "$(dirname "$grant")/refresher.pid" \
+  -- <agent-command>
+```
+
+Never `--read` on `sessions/` — that hands the agent every other
+Session's token file. `refresher.log` stays out too: it is diagnostics
+for the human outside the sandbox.
 
 ## What a mint needs
 
@@ -84,6 +111,9 @@ Everything lives under `$XDG_RUNTIME_DIR/permint`:
 secrets/          per-host cache of the Minting secret
 sessions/<pid>/   github.com.token, expiry, refresher.pid, refresher.log
 ```
+
+The sandbox reads the token file, `expiry`, and `refresher.pid` —
+never `refresher.log`, never another Session's files.
 
 ## Exit codes
 

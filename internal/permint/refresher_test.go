@@ -21,7 +21,10 @@ import (
 // inherited by the child — makes the binary run the tool faithfully
 // instead; production never sets it. SCM_TOKEN_TEST_FORGE points the
 // child's Forge at the test's httptest server, the way setForgeBase
-// does for the parent process.
+// does for the parent process. After the child branch, a launcher
+// following the sandbox contract may have exported PERMINT_GRANT into
+// this process; the discovery tests pin the env-unset world, so clear
+// it once before the suite runs.
 func TestMain(m *testing.M) {
 	if os.Getenv("SCM_TOKEN_TEST_CHILD") != "" {
 		if url := os.Getenv("SCM_TOKEN_TEST_FORGE"); url != "" {
@@ -29,6 +32,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 	}
+	os.Unsetenv("PERMINT_GRANT")
 	os.Exit(m.Run())
 }
 

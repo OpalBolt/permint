@@ -14,7 +14,7 @@ import (
 )
 
 // writeSessionFiles writes the Session token file — the token plus one
-// trailing newline at 0600, the only file the sandbox ever reads — and
+// trailing newline at 0600, the only secret the sandbox ever reads — and
 // the Expiry file (epoch seconds) under sessions/<pid>/, and returns
 // the Grant: the token file path.
 func writeSessionFiles(pid, host, token string, expiry time.Time) (string, error) {
@@ -36,10 +36,14 @@ func writeSessionFiles(pid, host, token string, expiry time.Time) (string, error
 // printStatus writes the three report lines — Host, time left, Refresher
 // PID — plus a fourth only when refresher.log holds a failed re-mint:
 // the last such line, verbatim. It never reads the token file's content,
-// only its name, so no token value can reach the output.
-func printStatus(dir string, stdout io.Writer) {
+// only its name, so no token value can reach the output. Under the
+// sandbox contract the Grant's name carries the Host, so no listing is
+// needed.
+func printStatus(dir, grant string, stdout io.Writer) {
 	host := "-"
-	if matches, _ := filepath.Glob(filepath.Join(dir, "*.token")); len(matches) > 0 {
+	if grant != "" {
+		host = strings.TrimSuffix(filepath.Base(grant), ".token")
+	} else if matches, _ := filepath.Glob(filepath.Join(dir, "*.token")); len(matches) > 0 {
 		for _, m := range matches { // the first regular token file, as the shell's [ -f ]
 			if info, err := os.Stat(m); err == nil && info.Mode().IsRegular() {
 				host = strings.TrimSuffix(filepath.Base(m), ".token")
@@ -81,15 +85,20 @@ func printStatus(dir string, stdout io.Writer) {
 var lookGh = exec.LookPath
 
 // firstTokenFile is the first regular *.token file in a Session dir —
-// the Grant. An empty name means the Session holds no token file.
-func firstTokenFile(dir string) string {
-	matches, _ := filepath.Glob(filepath.Join(dir, "*.token"))
-	for _, m := range matches {
-		if info, err := os.Stat(m); err == nil && info.Mode().IsRegular() {
-			return m
+// the Grant. An empty name means the Session holds no token file. It
+// reads with os.ReadDir, never filepath.Glob: a denied listing must
+// surface, and Glob swallows I/O errors as empty matches.
+func firstTokenFile(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("cannot list %s: %w", dir, err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".token") && e.Type().IsRegular() {
+			return filepath.Join(dir, e.Name()), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // printAIUsage writes the agent-facing guide: what the Session token

@@ -35,7 +35,8 @@ _Avoid_: token, secret, credential
 
 **Session**:
 One agent launch, keyed by pid. Owns the `sessions/<pid>/` directory:
-token file, expiry, refresher state.
+token file, expiry, refresher state. The sandbox reads only this
+Session's Grant, expiry, and refresher pid, never another Session's.
 _Avoid_: run, login
 
 **Repo scope**:
@@ -46,7 +47,7 @@ _Avoid_: narrowing, restriction, filtering
 
 **Session token**:
 The short-lived installation token in `sessions/<pid>/<host>.token`,
-narrowed to the Repo scope. The only file the sandbox ever reads.
+narrowed to the Repo scope. The only secret the sandbox ever reads.
 _Avoid_: PAT, credential
 
 **Expiry**:
@@ -65,11 +66,18 @@ file marks it warm. A partial write heals on the next mint.
 _Avoid_: vault, store
 
 **Launcher**:
-`hag`, the shell script that starts an agent under nono. It mints at
-launch and stops the session after the run.
+The program that starts an agent under a sandbox and stops the Session
+after the run. It implements the Sandbox contract; `hag` under nono is
+the v1 Launcher.
 _Avoid_: wrapper, runner
 
+**Sandbox contract**:
+What a Launcher implements so a sandboxed agent can use its Grant:
+export `PERMINT_GRANT` and grant the sandbox read on the Grant, the
+expiry, and the refresher pid. nono is the reference example.
+_Avoid_: integration, wiring
+
 **Grant**:
-The one absolute path that `session-start` prints. The Launcher passes
-it to the sandbox as a single `--read-file`.
+The one absolute path that `session-start` prints. The Launcher hands
+it to the agent in `PERMINT_GRANT`; the sandbox gets read on it.
 _Avoid_: permission, access

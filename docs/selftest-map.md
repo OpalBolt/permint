@@ -138,3 +138,15 @@ Refresher (`TestRefresherChildRestart`); the one-absolute-deadline wake
 non-integer expiry reading `-` (`TestStatusDeadRefresher`,
 `TestStatusExpired`); and one-line token files from both writers
 (`TestWriteSessionFiles`, `TestRefresherChildLifecycle`).
+
+## The sandbox contract
+
+No shell-selftest twin exists for these rows: the shell era had no
+sandbox contract. The tests are all in `sandbox_test.go`, all _added_.
+
+| New test                      | What it pins                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------ |
+| `TestAIUsageGrantEnv` _added_ | `PERMINT_GRANT` answers `ai-usage` without listing; other pids keep their path |
+| `TestGrantEnvMissing` _added_ | a set but missing Grant fails loud, never a misleading "no session"            |
+| `TestStatusGrantEnv` _added_  | `status` completes from the Grant's dir: Host from its name, expiry, pid       |
+| `TestDiscoveryDenied` _added_ | a denied listing surfaces as a permission error, not a silent "no session"     |

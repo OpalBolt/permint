@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -258,6 +259,18 @@ func sessionStop(pid string, stderr io.Writer) int {
 // a token value. A missing Session or a non-pid is one stderr line,
 // exit 1.
 func sessionStatus(pid string, stdout, stderr io.Writer) int {
+	// the sandbox contract: a granted Grant replaces the listing a
+	// per-file sandbox cannot do.
+	if grant := os.Getenv("PERMINT_GRANT"); grant != "" {
+		if info, err := os.Stat(grant); err != nil || !info.Mode().IsRegular() {
+			fmt.Fprintln(stderr, "token: status — PERMINT_GRANT is set but its Grant is missing")
+			return 1
+		}
+		if pid == "" || sessionDir(pid) == filepath.Dir(grant) {
+			printStatus(filepath.Dir(grant), grant, stdout)
+			return 0
+		}
+	}
 	var dir string
 	if pid != "" {
 		if !isPid(pid) {
@@ -270,13 +283,17 @@ func sessionStatus(pid string, stdout, stderr io.Writer) int {
 		}
 		dir = sessionDir(pid)
 	} else {
+		var err error
 		var ok bool
-		if dir, ok = newestSession(); !ok {
+		if dir, ok, err = newestSession(); err != nil {
+			fmt.Fprintf(stderr, "token: status — %v\n", err)
+			return 1
+		} else if !ok {
 			fmt.Fprintln(stderr, "token: status — no session")
 			return 1
 		}
 	}
-	printStatus(dir, stdout)
+	printStatus(dir, "", stdout)
 	return 0
 }
 
@@ -286,6 +303,18 @@ func sessionStatus(pid string, stdout, stderr io.Writer) int {
 // Every miss is one stderr line that names the cause, exit 1 —
 // status's contract, with the why spelled out.
 func aiUsage(pid string, stdout, stderr io.Writer) int {
+	// the sandbox contract: a granted Grant replaces the listing a
+	// per-file sandbox cannot do.
+	if grant := os.Getenv("PERMINT_GRANT"); grant != "" {
+		if info, err := os.Stat(grant); err != nil || !info.Mode().IsRegular() {
+			fmt.Fprintln(stderr, "token: ai-usage — PERMINT_GRANT is set but its Grant is missing")
+			return 1
+		}
+		if pid == "" || sessionDir(pid) == filepath.Dir(grant) {
+			printAIUsage(grant, stdout)
+			return 0
+		}
+	}
 	var dir string
 	if pid != "" {
 		if !isPid(pid) {
@@ -302,13 +331,21 @@ func aiUsage(pid string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "token: ai-usage — XDG_RUNTIME_DIR is unset, no Session can exist here")
 			return 1
 		}
+		var err error
 		var ok bool
-		if dir, ok = newestSession(); !ok {
+		if dir, ok, err = newestSession(); err != nil {
+			fmt.Fprintf(stderr, "token: ai-usage — %v\n", err)
+			return 1
+		} else if !ok {
 			fmt.Fprintln(stderr, "token: ai-usage — no session: this launch is tokenless (closed Gate or failed Mint)")
 			return 1
 		}
 	}
-	grant := firstTokenFile(dir)
+	grant, err := firstTokenFile(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "token: ai-usage — %v\n", err)
+		return 1
+	}
 	if grant == "" {
 		fmt.Fprintln(stderr, "token: ai-usage — the Session holds no token file (failed Mint)")
 		return 1
@@ -318,12 +355,17 @@ func aiUsage(pid string, stdout, stderr io.Writer) int {
 }
 
 // newestSession picks the newest session directory by mtime — pids are
-// not monotonic.
-func newestSession() (string, bool) {
+// not monotonic. An unreadable dir is an error, not "no session": a
+// denied listing must fail loud, so this reads with os.ReadDir, never
+// filepath.Glob (which swallows I/O errors).
+func newestSession() (string, bool, error) {
 	sessions := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "permint", "sessions")
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
-		return "", false
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil // no sessions dir yet: no session, not a failure
+		}
+		return "", false, fmt.Errorf("cannot list %s: %w", sessions, err)
 	}
 	best, bestMod := "", time.Time{}
 	for _, e := range entries {
@@ -335,7 +377,7 @@ func newestSession() (string, bool) {
 			best, bestMod = filepath.Join(sessions, e.Name()), info.ModTime()
 		}
 	}
-	return best, best != ""
+	return best, best != "", nil
 }
 
 // sessionDir is the session directory for a pid; the pid is already
