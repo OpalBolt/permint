@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -108,9 +109,11 @@ func newRoot() *cobra.Command {
 			return finish(sessionStart(args[0], args[1], cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	})
+	// spill: Short named the Refresher; this slice moves the stop to
+	// the Service and deletes the Refresher from its path
 	root.AddCommand(&cobra.Command{
 		Use:   "session-stop <pid>",
-		Short: "stop the Session: kill the Refresher, revoke, clean up",
+		Short: "stop the Session: revoke the token, kill the Service, clean up",
 		Args:  usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return finish(sessionStop(args[0], cmd.ErrOrStderr()))
@@ -296,7 +299,10 @@ func createRuntime(pid string, stderr io.Writer) bool {
 
 // sessionStop is the exit cleanup, best-effort by contract: a pid that is
 // not a pid or a Session that does not exist is one stderr line, exit 0 —
-// cleanup never fails the launch.
+// cleanup never fails the launch. A live Session ends with the Service's
+// own revoke — the STOP reply landing means revoked, dying — then the
+// death is waited for, a SIGTERM fallback funnels through the same
+// revoke-and-die, and the Session dir is removed.
 func sessionStop(pid string, stderr io.Writer) int {
 	if !isPid(pid) {
 		fmt.Fprintf(stderr, "token: session-stop — pid %s is not a pid, nothing to clean\n", pid)
@@ -306,10 +312,41 @@ func sessionStop(pid string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "token: session-stop — no session for pid %s, nothing to clean\n", pid)
 		return 0
 	}
-	killRefresher(pid)              // best-effort: a stale pid file is silent
-	revokeSessionToken(pid, stderr) // best-effort: one line on a failed revoke
+	// 1. the Service itself revokes; only its own ERR reply is loud
+	if err := sendStop(grantSocket(pid)); err != nil {
+		var reply stopReplyError
+		if errors.As(err, &reply) {
+			fmt.Fprintf(stderr, "token: session-stop — %s, the session dir is deleted anyway\n", reply.err)
+		}
+		// a dead socket or a hung Service says nothing here — the
+		// fallback kill below ends it
+	}
+	// 2. the OK reply only promises "revoked, dying" — wait for the
+	// death; a zombie Service counts as gone (it can serve nothing)
+	if child, ok := servicePid(pid); ok {
+		if !waitPidGone(child, 2*time.Second) {
+			// 3. still alive, or the dial never answered: SIGTERM
+			// funnels into the same revoke-and-die
+			_ = syscall.Kill(child, syscall.SIGTERM)
+			if !waitPidGone(child, 2*time.Second) {
+				// 4. a Service that survived everything is one stderr
+				// line — never a failed launch
+				fmt.Fprintf(stderr, "token: session-stop — service pid %d survived the stop, the session dir is deleted anyway\n", child)
+			}
+		}
+	}
 	_ = os.RemoveAll(sessionDir(pid))
 	return 0
+}
+
+// waitPidGone polls until the pid is gone — dead or a zombie — or the
+// deadline passes.
+func waitPidGone(child int, within time.Duration) bool {
+	deadline := time.Now().Add(within)
+	for !pidGone(child) && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	return pidGone(child)
 }
 
 // sessionStatus reports the newest Session or one pid's; it never prints

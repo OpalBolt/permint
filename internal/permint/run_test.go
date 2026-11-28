@@ -279,6 +279,71 @@ func TestSessionStartSpawnsService(t *testing.T) {
 	}
 }
 
+// session-start on a pid that already has a Session kills the old
+// Service before the new one takes the Grant — no orphan serves a dead
+// Session: the pid file names the new child, the old one is gone, and
+// a Fetch through the Grant answers.
+func TestSessionStartSamePidRestarts(t *testing.T) {
+	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour).Truncate(time.Second).UTC()))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	stopService(t, "4242") // the old child, in case the guard fails
+	if code != 0 || stderr != "" || stdout == "" {
+		t.Fatalf("first session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+	}
+	old, err := readPid(filepath.Join(sessionDir("4242"), servicePidFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(2*time.Second, func() bool { return !childGone(old) })
+	if childGone(old) {
+		t.Fatalf("old service %d is not alive", old)
+	}
+
+	code, stdout, stderr = runCLI(t, "session-start", "4242", repo)
+	stopService(t, "4242") // the new child
+	if code != 0 || stderr != "" || stdout == "" {
+		t.Fatalf("second session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+	}
+	grant := strings.TrimSuffix(stdout, "\n")
+	fresh, err := readPid(filepath.Join(sessionDir("4242"), servicePidFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh == old {
+		t.Fatalf("the pid file still names %d — the guard never spawned a new Service", old)
+	}
+	waitFor(2*time.Second, func() bool { return childGone(old) })
+	if !childGone(old) {
+		t.Errorf("old service %d survived the same-pid restart", old)
+	}
+	if childGone(fresh) {
+		t.Errorf("new service %d is not alive", fresh)
+	}
+	// the new Service owns the Grant: a Fetch mints and answers. The
+	// poll waits out the bind — the stale socket file of the first
+	// Service can sit in the dir while the new one binds
+	t.Setenv("PERMINT_GRANT", grant)
+	var tokCode int
+	var tokOut, tokErr string
+	waitFor(2*time.Second, func() bool {
+		tokCode, tokOut, tokErr = runCLI(t, "token")
+		return tokCode == 0
+	})
+	if tokCode != 0 || tokErr != "" || tokOut != "lgh-token\n" {
+		t.Errorf("token = exit %d, stdout %q, stderr %q; want the minted token", tokCode, tokOut, tokErr)
+	}
+	if len(*got) != 1 {
+		t.Errorf("forge requests = %d, want the new Service's one Mint", len(*got))
+	}
+}
+
 // The Cache is per-Host and shared across Services: two session-starts
 // (two detached Services) and a Fetch through each run bw exactly once,
 // while every Service mints and holds its own token.

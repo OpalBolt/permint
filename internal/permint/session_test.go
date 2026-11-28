@@ -64,26 +64,46 @@ func stopDir(t *testing.T, tokenFile string) string {
 	return dir
 }
 
-// A live session: the Refresher child dies, the revoke DELETE rides to
-// the forge with the session token as Bearer, the directory is gone,
-// stdout empty, exit 0 — and a second stop is one stderr line, exit 0.
+// A live Session: session-start spawned a Service and a Fetch minted
+// through it — the stop's revoke DELETE rides to the forge with the
+// shipped token as Bearer, the Service process and the Session dir are
+// gone, stdout and stderr empty, exit 0. A second stop is one stderr
+// line, exit 0.
 func TestSessionStopLiveSession(t *testing.T) {
 	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	setForgeBase(t, srv.URL)
 	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
-	grant, _ := childSession(t, srv.URL, "4242", repo)
-	dir := filepath.Dir(grant)
-	child := childPid(t, dir)
-	waitFor(2*time.Second, func() bool { return !childGone(child) })
-	if childGone(child) {
-		t.Fatalf("refresher child %d never came alive", child)
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	// the sentinel keeps the spawned test child faithful to the tool,
+	// pointed at this test's forge; stopService kills it after
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	stopService(t, "4242")
+	if code != 0 || stderr != "" || stdout == "" {
+		t.Fatalf("session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
 	}
-	data, err := os.ReadFile(grant)
+	grant := strings.TrimSuffix(stdout, "\n")
+	dir := sessionDir("4242")
+	child, err := readPid(filepath.Join(dir, servicePidFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessionToken := strings.TrimSuffix(string(data), "\n")
+	waitFor(2*time.Second, func() bool { return !childGone(child) })
+	if childGone(child) {
+		t.Fatalf("service child %d is not alive", child)
+	}
+	// the Fetch mints: the Service holds a live token in memory
+	t.Setenv("PERMINT_GRANT", grant)
+	code, stdout, stderr = runCLI(t, "token")
+	if code != 0 || stderr != "" || stdout != "lgh-token\n" {
+		t.Fatalf("token: exit %d, stdout %q, stderr %q; want the minted token", code, stdout, stderr)
+	}
+	sessionToken := strings.TrimSuffix(stdout, "\n")
 
-	code, stdout, stderr := runCLI(t, "session-stop", "4242")
+	code, stdout, stderr = runCLI(t, "session-stop", "4242")
 	if code != 0 {
 		t.Errorf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
@@ -95,7 +115,7 @@ func TestSessionStopLiveSession(t *testing.T) {
 	}
 	waitFor(2*time.Second, func() bool { return childGone(child) })
 	if !childGone(child) {
-		t.Errorf("refresher child %d survived session-stop", child)
+		t.Errorf("service child %d survived session-stop", child)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("session dir after stop: %v, want gone", err)
@@ -108,51 +128,94 @@ func TestSessionStopLiveSession(t *testing.T) {
 		t.Errorf("revoke request = %s %s, want DELETE /installation/token", revoke.method, revoke.path)
 	}
 	if revoke.auth != "Bearer "+sessionToken {
-		t.Errorf("revoke auth = %q, want the session token as Bearer", revoke.auth)
+		t.Errorf("revoke auth = %q, want the shipped token as Bearer", revoke.auth)
 	}
 
 	code, stdout, stderr = runCLI(t, "session-stop", "4242")
 	assertOneLine(t, code, 0, stdout, stderr, "token: session-stop — no session for pid 4242, nothing to clean")
 }
 
-// A Session dir without a token file: the stop skips the revoke
-// silently and still removes the directory, exit 0.
-func TestSessionStopNoTokenFile(t *testing.T) {
-	dir := stopDir(t, "")
-	code, stdout, stderr := runCLI(t, "session-stop", "4242")
+// A Session whose Service never Fetched holds no token: the stop
+// revokes nothing — no forge request at all — and still removes the
+// dir, silent, exit 0.
+func TestSessionStopNoToken(t *testing.T) {
+	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	fakeBW(t, mintItem(t)) // sets the runtime dir; nothing Fetches, so no bw call
+	// the sentinel keeps the spawned test child faithful to the tool;
+	// stopService kills it after
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	stopService(t, "4242")
+	if code != 0 || stderr != "" || stdout == "" {
+		t.Fatalf("session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+	}
+	dir := sessionDir("4242")
+
+	code, stdout, stderr = runCLI(t, "session-stop", "4242")
 	if code != 0 || stdout != "" || stderr != "" {
 		t.Errorf("stop = exit %d, stdout %q, stderr %q; want a silent exit 0", code, stdout, stderr)
+	}
+	if len(*got) != 0 {
+		t.Errorf("forge requests = %d, want none — nothing to revoke", len(*got))
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("session dir after stop: %v, want gone", err)
 	}
 }
 
-// A failed revoke: exactly one stderr line, and the cleanup completes
-// anyway — the directory is gone, exit 0.
+// A failed revoke: the Service's ERR becomes exactly one stderr line,
+// and the cleanup completes anyway — the Service dies, the dir is
+// gone, exit 0.
 func TestSessionStopFailedRevoke(t *testing.T) {
-	srv, got := mintServer(t, http.StatusInternalServerError, `{"message":"nope"}`)
-	setForgeBase(t, srv.URL)
-	dir := stopDir(t, "github.com.token")
-	code, stdout, stderr := runCLI(t, "session-stop", "4242")
-	assertOneLine(t, code, 0, stdout, stderr,
-		"token: session-stop — revoke for github.com failed, the session dir is deleted anyway")
+	srv := seqServer(t, func(n int) (int, string) {
+		if n == 1 { // the Mint succeeds; the revoke it triggers fails
+			return http.StatusCreated, mintSeqBody(1, time.Hour)
+		}
+		return http.StatusInternalServerError, `{"message":"nope"}`
+	})
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	stopService(t, "4242")
+	if code != 0 || stderr != "" || stdout == "" {
+		t.Fatalf("session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+	}
+	t.Setenv("PERMINT_GRANT", strings.TrimSuffix(stdout, "\n"))
+	if code, stdout, stderr := runCLI(t, "token"); code != 0 {
+		t.Fatalf("token: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	dir := sessionDir("4242")
+
+	code, stdout, stderr = runCLI(t, "session-stop", "4242")
+	if code != 0 || stdout != "" {
+		t.Errorf("stop = exit %d, stdout %q; want exit 0, no stdout", code, stdout)
+	}
+	if strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "revoke failed") ||
+		!strings.Contains(stderr, "the session dir is deleted anyway") {
+		t.Errorf("stop stderr = %q, want one revoke-failed line ending in the deleted-anyway promise", stderr)
+	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("session dir after stop: %v, want gone anyway", err)
 	}
-	if len(*got) != 1 || (*got)[0].method != http.MethodDelete {
-		t.Errorf("forge requests = %v, want one DELETE", *got)
-	}
 }
 
-// A stale pid in refresher.pid is skipped without a word about it; the
-// revoke still runs and the cleanup completes silently.
-func TestSessionStopStaleRefresherPid(t *testing.T) {
+// A stale pid in service.pid — a Service that died long ago — is
+// skipped without a word about it: the dial fails, the fallback finds
+// the pid dead, and the cleanup completes silently.
+func TestSessionStopStaleServicePid(t *testing.T) {
 	srv, got := mintServer(t, http.StatusNoContent, "")
 	setForgeBase(t, srv.URL)
-	dir := stopDir(t, "github.com.token")
+	dir := stopDir(t, "")
 	// 999999999 is past any pid_max: dead by construction
-	if err := os.WriteFile(filepath.Join(dir, "refresher.pid"), []byte("999999999\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, servicePidFile), []byte("999999999\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, stdout, stderr := runCLI(t, "session-stop", "4242")
@@ -162,22 +225,14 @@ func TestSessionStopStaleRefresherPid(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("session dir after stop: %v, want gone", err)
 	}
-	if len(*got) != 1 || (*got)[0].method != http.MethodDelete {
-		t.Errorf("forge requests = %v, want the revoke DELETE", *got)
+	if len(*got) != 0 {
+		t.Errorf("forge requests = %v, want none — no live Service, nothing to revoke", *got)
 	}
 }
 
-// A token file whose Host maps to no forge: one stderr line, no revoke
-// attempt, the cleanup completes.
-func TestSessionStopNoForge(t *testing.T) {
-	dir := stopDir(t, "gitlab.com.token")
-	code, stdout, stderr := runCLI(t, "session-stop", "4242")
-	assertOneLine(t, code, 0, stdout, stderr,
-		"token: session-stop — no forge for Host gitlab.com, skipping the revoke")
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Errorf("session dir after stop: %v, want gone", err)
-	}
-}
+// NoForge (v1) is gone with the token file: the Service remembers the
+// Mint's own Host, so a Host with no forge fails the Mint at Fetch
+// time and can never hold a token to revoke.
 
 // A non-numeric pid never touches the runtime: one stderr line, exit 0,
 // the Session dir and its files intact.

@@ -2,6 +2,7 @@ package permint
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,12 +35,14 @@ func grantSocket(pid string) string {
 }
 
 // service is the Service state: the repo it re-derives Host and Repo
-// scope from at Fetch time, the log its mint failures go to, and the
-// one live Session token, held only in memory.
+// scope from at Fetch time, the log its mint failures go to, its own
+// listener, and the one live Session token, held only in memory.
 type service struct {
 	repo  string
 	log   io.Writer
+	ln    net.Listener // STOP closes it to end the accept loop
 	mu    sync.Mutex
+	host  string // the Mint's own Host — the revoke must follow the token, not a remote that changed later
 	token string // empty until the first Fetch Mints
 }
 
@@ -61,12 +65,27 @@ func (s *service) fetch() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.token = token
+	s.host, s.token = host, token
 	return s.token, nil
 }
 
+// revokeIfLive revokes the one live token and clears it: an
+// already-shipped copy of that Mint dies with the Service. Nothing to
+// revoke when no Fetch ever minted. The mutex keeps a racing STOP and
+// SIGTERM to exactly one revoke.
+func (s *service) revokeIfLive() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.token == "" {
+		return nil
+	}
+	err := mintForge.Revoke(context.Background(), s.host, s.token)
+	s.host, s.token = "", ""
+	return err
+}
+
 // handle answers one connection: one verb line in, one reply line out.
-// The switch is where later slices add verbs (02: stop, 03: status).
+// The switch is where later slices add verbs (03: status).
 func (s *service) handle(conn net.Conn) {
 	defer conn.Close()
 	line, err := bufio.NewReader(conn).ReadString('\n')
@@ -83,6 +102,12 @@ func (s *service) handle(conn net.Conn) {
 			fmt.Fprintf(s.log, "token: mint failed — %s\n", err)
 		}
 		s.reply(conn, token, err)
+	case "STOP":
+		// the reply lands after the revoke: OK means revoked, dying.
+		// A failed revoke still dies — cleanup always completes.
+		err := s.revokeIfLive()
+		s.reply(conn, "stopped", err)
+		_ = s.ln.Close()
 	default:
 		s.reply(conn, "", fmt.Errorf("unknown verb %q", verb))
 	}
@@ -121,10 +146,34 @@ func serveSocket(sock, repo string, log io.Writer) error {
 	if err := os.Chmod(sock, 0o600); err != nil {
 		return err
 	}
-	s := &service{repo: repo, log: log}
+	// the old Service's clean close must not unlink the path a new
+	// Service just bound (the restart guard races the new bind); every
+	// consumer removes the stale file itself — the bind above,
+	// session-stop's RemoveAll, the tests' cleanup
+	if u, ok := ln.(*net.UnixListener); ok {
+		u.SetUnlinkOnClose(false)
+	}
+	s := &service{repo: repo, log: log, ln: ln}
+	// the SIGTERM funnel: every clean death of the Service runs the
+	// same revoke-and-die as STOP — session-stop's fallback kill, the
+	// restart guard, the idle kill to come. A SIGKILL can revoke
+	// nothing, as in any process death.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+	go func() {
+		<-sigs // the funnel fires once, on SIGTERM
+		if err := s.revokeIfLive(); err != nil {
+			fmt.Fprintf(log, "token: session-stop — revoke failed, the Service dies anyway — %s\n", err)
+		}
+		_ = ln.Close()
+	}()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return nil // STOP or SIGTERM ended the loop: a clean death, exit 0
+			}
 			return err
 		}
 		go s.handle(conn)
@@ -159,6 +208,71 @@ func fetchToken(grant string) (string, error) {
 	default:
 		return "", fmt.Errorf("bad reply from %s: %q", grant, line)
 	}
+}
+
+// stopReplyError is the Service's own ERR reply to a STOP — the revoke
+// failed on the Service side, and session-stop says so in one line. Any
+// other STOP failure (dead socket, hung Service) stays silent and falls
+// through to the SIGTERM fallback.
+type stopReplyError struct{ err error }
+
+func (e stopReplyError) Error() string { return e.err.Error() }
+
+// sendStop is the client half of the STOP verb: dial the Grant, send
+// one STOP line, read one line back. `OK stopped` is nil; the Service's
+// ERR reply comes back as a stopReplyError; a dial or read failure — a
+// crashed or hung Service — is a plain error.
+func sendStop(grant string) error {
+	conn, err := net.Dial("unix", grant)
+	if err != nil {
+		return fmt.Errorf("cannot connect to %s: %w", grant, err)
+	}
+	defer conn.Close()
+	// a hung forge must not hang the launch's cleanup: the deadline
+	// bounds this wait, the fallback kill finishes the Service
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(conn, "STOP\n"); err != nil {
+		return fmt.Errorf("cannot send the stop to %s: %w", grant, err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return fmt.Errorf("cannot read the reply from %s: %w", grant, err)
+	}
+	verb, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+	switch verb {
+	case "OK":
+		return nil
+	case "ERR":
+		return stopReplyError{errors.New(rest)}
+	default:
+		return fmt.Errorf("bad reply from %s: %q", grant, line)
+	}
+}
+
+// servicePid reads the Service's recorded pid: ok when it names a live
+// process this process may signal.
+func servicePid(pid string) (child int, ok bool) {
+	child, err := readPid(filepath.Join(sessionDir(pid), servicePidFile))
+	if err != nil || child <= 1 || child == os.Getpid() {
+		return 0, false
+	}
+	return child, pidAlive(child)
+}
+
+// pidGone reports the pid as dead beyond rescue: no /proc entry, or a
+// zombie — dead, awaiting reaping. A zombie still answers pidAlive's
+// kill-0, but it can serve nothing and revoke nothing, so the stop
+// treats it as gone. Linux-only, like the sandbox itself; without
+// /proc this reads as gone and the stop just cleans up.
+func pidGone(pid int) bool {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return true
+	}
+	if i := bytes.LastIndexByte(data, ')'); i >= 0 && i+2 < len(data) {
+		return data[i+2] == 'Z'
+	}
+	return false
 }
 
 // serviceStart spawns the Service as a detached child, refresherStart's
