@@ -1,7 +1,6 @@
 package permint
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -103,7 +102,7 @@ func newRoot() *cobra.Command {
 
 	root.AddCommand(&cobra.Command{
 		Use:   "session-start <pid> <repo-dir>",
-		Short: "open the Gate, mint, and print the one Grant path",
+		Short: "open the Gate, spawn the Service, and print the one Grant path",
 		Args:  usageArgs(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return finish(sessionStart(args[0], args[1], cmd.OutOrStdout(), cmd.ErrOrStderr()))
@@ -151,6 +150,23 @@ func newRoot() *cobra.Command {
 		},
 	}
 	root.AddCommand(loop)
+	root.AddCommand(&cobra.Command{
+		Use:   "token",
+		Short: "Fetch the Session token from the Grant in PERMINT_GRANT",
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return finish(tokenFetch(cmd.OutOrStdout(), cmd.ErrOrStderr()))
+		},
+	})
+	root.AddCommand(&cobra.Command{
+		Use:    "_service <pid> <repo-dir>",
+		Short:  "the detached Grant Service, spawned by session-start",
+		Hidden: true, // internal, absent from the usage text
+		Args:   usageArgs(cobra.ExactArgs(2)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return finish(serviceCommand(args[0], args[1], cmd.ErrOrStderr()))
+		},
+	})
 	return root
 }
 
@@ -177,39 +193,80 @@ var (
 )
 
 // sessionStart is the launch path: the pid guard, the Gate, the runtime
-// layout, then the Mint. Every closed path is one stderr line and a
-// tokenless launch — exit 0, nothing on stdout, no Bitwarden. A passed
-// Gate that cannot mint is one stderr line and exit 1.
+// layout, then the detached Service — never a Mint, never Bitwarden; the
+// first Fetch does that. Every closed path is one stderr line and a
+// tokenless launch — exit 0, nothing on stdout, no Service. So is a
+// spawn or socket that never comes up: v1's exit-1 mint failure at
+// launch is dropped, Mint failures surface at Fetch time.
 func sessionStart(pid, repo string, stdout, stderr io.Writer) int {
 	if !isPid(pid) {
 		fmt.Fprintf(stderr, "token: session-start — pid %s is not a pid\n", pid)
 		return 0
 	}
-	host, slug, reason, open := gate(repo)
-	if !open {
+	// the Gate check derives Host and Repo scope once at launch; the
+	// Service re-derives both from the repo at every Mint, so they are
+	// dropped here
+	if _, _, reason, open := gate(repo); !open {
 		fmt.Fprintf(stderr, "token: gate closed — %s\n", reason)
 		return 0
 	}
 	if !createRuntime(pid, stderr) {
 		return 0
 	}
-	token, expiry, err := mintForge.Mint(context.Background(), host, slug)
+	grant := grantSocket(pid)
+	if err := serviceStart(pid, repo); err != nil {
+		fmt.Fprintf(stderr, "token: service failed to start — %s\n", err)
+		return 0
+	}
+	// the child's Listen is async: poll until the Grant exists, so the
+	// printed path answers a Fetch the moment it is read. A socket that
+	// never comes up is a tokenless launch, not a failed launch.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(grant); err == nil {
+			fmt.Fprintln(stdout, grant)
+			return 0
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintf(stderr, "token: service failed to start — no Grant socket at %s\n", grant)
+			return 0
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// tokenFetch is the token command — the Fetch. It reads the Grant from
+// PERMINT_GRANT, which the sandbox contract always carries, connects to
+// the Service, and prints the Session token on stdout. An unset Grant,
+// a dead socket, or an ERR reply is one stderr line, exit 1.
+func tokenFetch(stdout, stderr io.Writer) int {
+	grant := os.Getenv("PERMINT_GRANT")
+	if grant == "" { // an empty value reads as unset
+		fmt.Fprintln(stderr, "token: fetch — PERMINT_GRANT is unset, no Grant to connect to")
+		return 1
+	}
+	token, err := fetchToken(grant)
 	if err != nil {
-		fmt.Fprintf(stderr, "token: mint failed — %s\n", err)
+		fmt.Fprintf(stderr, "token: fetch — %s\n", err)
 		return 1
 	}
-	grant, err := writeSessionFiles(pid, host, token, expiry)
-	if err != nil {
-		fmt.Fprintf(stderr, "token: mint failed — %s\n", err)
+	fmt.Fprintln(stdout, token)
+	return 0
+}
+
+// serviceCommand is the _service command: guard the pid, listen on the
+// Grant socket, answer Fetches until the listener dies. A bind failure
+// is one stderr line — the service log, for a spawned Service — exit 1;
+// the launch that spawned it went out long before.
+func serviceCommand(pid, repo string, stderr io.Writer) int {
+	if !isPid(pid) {
+		fmt.Fprintf(stderr, "token: _service — pid %s is not a pid\n", pid)
+		return 0
+	}
+	if err := serveSocket(grantSocket(pid), repo, stderr); err != nil {
+		fmt.Fprintf(stderr, "token: service failed — %s\n", err)
 		return 1
 	}
-	// the detached Refresher goes out after the expiry write, before the
-	// Grant: a spawn failure is one stderr line and a tokenless launch.
-	if err := refresherStart(pid, repo, expiry); err != nil {
-		fmt.Fprintf(stderr, "token: refresher failed to start — %s\n", err)
-		return 1
-	}
-	fmt.Fprintln(stdout, grant)
 	return 0
 }
 

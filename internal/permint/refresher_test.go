@@ -2,6 +2,7 @@ package permint
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -85,21 +86,36 @@ func childEnv(t *testing.T, srvURL string) {
 	t.Setenv("SCM_TOKEN_TEST_FORGE", srvURL)
 }
 
-// childSession runs one session-start with the child sentinel set, so
-// the spawned Refresher is a faithful tool child pointed at the same
-// forge. Returns the Grant and the bw call log.
+// childSession lays down one live v1-style Session — a minted token
+// file and a detached Refresher child — and returns the Grant (the
+// token file path) and the bw call log.
+// spill: session-start now spawns the Service, not the Refresher
+// (slice 01); these tests drive _refresher directly until 04 deletes it.
 func childSession(t *testing.T, srvURL, pid, repo string) (grant, callLog string) {
 	t.Helper()
 	childEnv(t, srvURL)
 	callLog, _ = fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
 	setForgeBase(t, srvURL)
-	code, stdout, stderr := runCLI(t, "session-start", pid, repo)
-	if code != 0 || stderr != "" || stdout == "" {
-		t.Fatalf("session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+	if err := os.MkdirAll(sessionDir(pid), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	stopRefresher(t, pid)
-	return strings.TrimSuffix(stdout, "\n"), callLog
+	host, slug, err := hostAndSlugFromRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, expiry, err := mintForge.Mint(context.Background(), host, slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err = writeSessionFiles(pid, host, token, expiry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := refresherStart(pid, repo, expiry); err != nil {
+		t.Fatal(err)
+	}
+	return grant, callLog
 }
 
 // stopRefresher kills the child a session-start spawned, so no test
@@ -409,13 +425,28 @@ func TestRefresherChildRestart(t *testing.T) {
 	t.Setenv("BW_SESSION", fakeSessionKey)
 	setForgeBase(t, srv.URL)
 	childEnv(t, srv.URL)
-	start := func() string { // one session-start, always in the SAME runtime dir
-		code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
-		if code != 0 || stderr != "" || stdout == "" {
-			t.Fatalf("session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+	// spill: session-start no longer spawns the Refresher (slice 01) —
+	// mint and start one directly, always in the SAME runtime dir.
+	start := func() string {
+		host, slug, err := hostAndSlugFromRepo(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, expiry, err := mintForge.Mint(context.Background(), host, slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(sessionDir("4242"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writeSessionFiles("4242", host, token, expiry); err != nil {
+			t.Fatal(err)
+		}
+		if err := refresherStart("4242", repo, expiry); err != nil {
+			t.Fatal(err)
 		}
 		stopRefresher(t, "4242")
-		return strings.TrimSuffix(stdout, "\n")
+		return filepath.Join(sessionDir("4242"), "github.com.token")
 	}
 	grant := start()
 	dir := filepath.Dir(grant)

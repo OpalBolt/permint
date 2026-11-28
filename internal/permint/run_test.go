@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -122,8 +123,11 @@ func TestUsageErrorsExit2(t *testing.T) {
 		{"session-stop", "1", "2"},
 		{"status", "1", "2"},
 		{"ai-usage", "1", "2"},
+		{"token", "extra"},
 		{"_refresher", "1", "2"},
 		{"_refresher", "1", "2", "3", "4"},
+		{"_service", "1"},
+		{"_service", "1", "2", "3"},
 	}
 	for _, args := range cases {
 		name := strings.Join(args, " ")
@@ -143,8 +147,11 @@ func TestUsageErrorsExit2(t *testing.T) {
 }
 
 func TestRefresherHiddenFromUsage(t *testing.T) {
-	if usage := newRoot().UsageString(); strings.Contains(usage, "_refresher") {
-		t.Errorf("usage text leaks _refresher:\n%s", usage)
+	usage := newRoot().UsageString()
+	for _, hidden := range []string{"_refresher", "_service"} {
+		if strings.Contains(usage, hidden) {
+			t.Errorf("usage text leaks %s:\n%s", hidden, usage)
+		}
 	}
 }
 
@@ -165,31 +172,41 @@ func setForgeBase(t *testing.T, url string) {
 	t.Cleanup(func() { mintForge.baseURL = saved })
 }
 
-// Happy path: gate open, fake bw, httptest forge — the Grant is one
-// absolute path on stdout, stderr empty, exit 0, and the token file is
-// one line at 0600 with the Expiry file beside it.
-func TestSessionStartMintsGrant(t *testing.T) {
-	exp := time.Now().Add(time.Hour).Truncate(time.Second).UTC()
-	srv, got := mintServer(t, http.StatusCreated, mintBody(exp))
+// stopService kills the child a session-start spawned, so no test
+// leaves a Service running after the suite.
+func stopService(t *testing.T, pid string) {
+	t.Helper()
+	if child, err := readPid(filepath.Join(sessionDir(pid), servicePidFile)); err == nil {
+		t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	}
+}
+
+// Happy path: open gate, launch — the Grant is the absolute socket path
+// on stdout, stderr empty, exit 0, and the Session dir holds exactly
+// socket, pid file, log: never a token, no Mint, no Bitwarden. The
+// first Fetch Mints through the spawned child; the second reuses that
+// Mint.
+func TestSessionStartSpawnsService(t *testing.T) {
+	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour).Truncate(time.Second).UTC()))
 	setForgeBase(t, srv.URL)
 	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
-	fakeBW(t, mintItem(t))
+	callLog, rt := fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
-	// spill: session-start now spawns a Refresher — the sentinel keeps the
-	// spawned test child faithful to the tool, stopRefresher kills it after.
+	// the sentinel keeps the spawned test child faithful to the tool,
+	// pointed at this test's forge; stopService kills it after.
 	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
 	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
-	rt := os.Getenv("XDG_RUNTIME_DIR")
 
 	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
-	stopRefresher(t, "4242")
+	stopService(t, "4242")
 	if code != 0 {
 		t.Errorf("exit = %d, want 0 (stderr %q)", code, stderr)
 	}
 	if stderr != "" {
 		t.Errorf("stderr = %q, want empty", stderr)
 	}
-	want := filepath.Join(rt, "permint", "sessions", "4242", "github.com.token") + "\n"
+	dir := filepath.Join(rt, "permint", "sessions", "4242")
+	want := filepath.Join(dir, grantSockFile) + "\n"
 	if stdout != want {
 		t.Errorf("stdout = %q, want %q", stdout, want)
 	}
@@ -197,75 +214,124 @@ func TestSessionStartMintsGrant(t *testing.T) {
 	if !filepath.IsAbs(grant) {
 		t.Errorf("grant = %q, want an absolute path", grant)
 	}
-	data, err := os.ReadFile(grant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := string(data), "lgh-token\n"; got != want {
-		t.Errorf("token file = %q, want %q", got, want)
-	}
-	if fi, err := os.Stat(grant); err != nil {
-		t.Fatal(err)
-	} else if mode := fi.Mode().Perm(); mode != 0o600 {
-		t.Errorf("token file mode = %o, want 600", mode)
-	}
-	// the runtime layout: the dir tree at 0700, secrets/ and sessions/<pid>/ in place
-	rtDir := filepath.Join(rt, "permint")
-	if fi, err := os.Stat(rtDir); err != nil {
-		t.Fatal(err)
-	} else if mode := fi.Mode().Perm(); mode != 0o700 {
-		t.Errorf("runtime dir mode = %o, want 700", mode)
-	}
-	for _, name := range []string{"secrets", filepath.Join("sessions", "4242")} {
-		if _, err := os.Stat(filepath.Join(rtDir, name)); err != nil {
-			t.Errorf("session-start made no %s/: %v", name, err)
+	// the Session dir holds socket, pid file, log — never a token
+	for _, name := range []string{grantSockFile, servicePidFile, serviceLogFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("session-start made no %s: %v", name, err)
 		}
 	}
-	expiryData, err := os.ReadFile(filepath.Join(rt, "permint", "sessions", "4242", "expiry"))
+	if matches, _ := filepath.Glob(filepath.Join(dir, "*.token")); len(matches) != 0 {
+		t.Errorf("token files %v in the Session dir, want none", matches)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "expiry")); !os.IsNotExist(err) {
+		t.Errorf("expiry file written at launch: %v", err)
+	}
+	// no Mint, no vault before the first Fetch
+	if len(*got) != 0 {
+		t.Errorf("forge requests = %d, want 0 before the first Fetch", len(*got))
+	}
+	if calls := bwCalls(t, callLog); len(calls) != 0 {
+		t.Errorf("bw calls = %v, want none before the first Fetch", calls)
+	}
+	// the pid file is 0600 and names a live child on /dev/null + the log
+	pidPath := filepath.Join(dir, servicePidFile)
+	if fi, err := os.Stat(pidPath); err != nil {
+		t.Fatal(err)
+	} else if mode := fi.Mode().Perm(); mode != 0o600 {
+		t.Errorf("service pid file mode = %o, want 600", mode)
+	}
+	child, err := readPid(pidPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := string(expiryData), strconv.FormatInt(exp.Unix(), 10)+"\n"; got != want {
-		t.Errorf("expiry file = %q, want %q", got, want)
+	logPath := filepath.Join(dir, serviceLogFile)
+	waitFor(2*time.Second, func() bool { return !childGone(child) })
+	if childGone(child) {
+		t.Fatalf("service child %d is not alive", child)
+	}
+	if gotFD := fdTarget(child, "0"); gotFD != "/dev/null" {
+		t.Errorf("child stdin = %q, want /dev/null", gotFD)
+	}
+	for _, fd := range []string{"1", "2"} {
+		if gotFD := fdTarget(child, fd); gotFD != logPath {
+			t.Errorf("child fd/%s = %q, want %q", fd, gotFD, logPath)
+		}
+	}
+	// the first Fetch mints through the child, through the Grant
+	t.Setenv("PERMINT_GRANT", grant)
+	code, stdout, stderr = runCLI(t, "token")
+	if code != 0 || stderr != "" || stdout != "lgh-token\n" {
+		t.Errorf("token = exit %d, stdout %q, stderr %q; want the minted token", code, stdout, stderr)
 	}
 	if len(*got) != 1 {
-		t.Errorf("forge requests = %d, want 1", len(*got))
+		t.Errorf("forge requests = %d, want 1 after the first Fetch", len(*got))
+	}
+	if calls := bwCalls(t, callLog); len(calls) != 1 || calls[0] != "get item permint/github.com" {
+		t.Errorf("bw calls = %v, want exactly one lookup", calls)
+	}
+	// the second Fetch reuses the Service's in-memory token
+	code, stdout, stderr = runCLI(t, "token")
+	if code != 0 || stderr != "" || stdout != "lgh-token\n" {
+		t.Errorf("second token = exit %d, stdout %q, stderr %q; want the same token", code, stdout, stderr)
+	}
+	if len(*got) != 1 {
+		t.Errorf("forge requests = %d after two Fetches, want 1 — the Mint is reused", len(*got))
 	}
 }
 
-// The Cache is shared across mints: two session-starts on the same Host
-// fill it once, so bw runs exactly once across both.
-func TestSessionStartFillsCacheOnce(t *testing.T) {
-	srv, _ := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+// The Cache is per-Host and shared across Services: two session-starts
+// (two detached Services) and a Fetch through each run bw exactly once,
+// while every Service mints and holds its own token.
+func TestTokenFetchMintsOnceAcrossServices(t *testing.T) {
+	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
 	setForgeBase(t, srv.URL)
 	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
-	callLog, rt := fakeBW(t, mintItem(t))
+	callLog, _ := fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
-	// spill: session-start now spawns a Refresher — the sentinel keeps the
-	// spawned test children faithful to the tool, stopRefresher kills them.
 	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
 	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
 
+	grants := map[string]string{}
 	for _, pid := range []string{"4242", "4243"} {
-		if code, _, stderr := runCLI(t, "session-start", pid, repo); code != 0 {
-			t.Fatalf("session-start %s: exit %d (stderr %q)", pid, code, stderr)
+		code, stdout, stderr := runCLI(t, "session-start", pid, repo)
+		stopService(t, pid)
+		if code != 0 || stderr != "" || stdout == "" {
+			t.Fatalf("session-start %s: exit %d, stdout %q, stderr %q; want a clean grant", pid, code, stdout, stderr)
 		}
-		stopRefresher(t, pid)
+		grants[pid] = strings.TrimSuffix(stdout, "\n")
+	}
+	if len(*got) != 0 {
+		t.Fatalf("forge requests = %d at launch, want 0 — session-start never mints", len(*got))
+	}
+	for _, pid := range []string{"4242", "4243"} {
+		t.Setenv("PERMINT_GRANT", grants[pid])
+		code, stdout, stderr := runCLI(t, "token")
+		if code != 0 || stderr != "" || stdout != "lgh-token\n" {
+			t.Errorf("pid %s: token = exit %d, stdout %q, stderr %q; want the minted token", pid, code, stdout, stderr)
+		}
+	}
+	if len(*got) != 2 {
+		t.Errorf("forge requests = %d, want 2 — one Mint per Service", len(*got))
 	}
 	calls := bwCalls(t, callLog)
 	if want := []string{"get item permint/github.com"}; len(calls) != len(want) || calls[0] != want[0] {
-		t.Errorf("bw calls = %v, want exactly %v across both mints", calls, want)
+		t.Errorf("bw calls = %v, want exactly %v across both Services", calls, want)
 	}
-	for _, pid := range []string{"4242", "4243"} {
-		if _, err := os.Stat(filepath.Join(rt, "permint", "sessions", pid, "github.com.token")); err != nil {
-			t.Errorf("pid %s: no token file: %v", pid, err)
-		}
+	// a second Fetch through the first Service reuses its Mint
+	t.Setenv("PERMINT_GRANT", grants["4242"])
+	if code, stdout, stderr := runCLI(t, "token"); code != 0 || stdout != "lgh-token\n" {
+		t.Errorf("repeat token = exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if len(*got) != 2 {
+		t.Errorf("forge requests = %d after the repeat, want 2 — the Mint is reused", len(*got))
 	}
 }
 
-// A failed mint: one stderr line, no session file written, nothing on
-// stdout, exit 1.
-func TestSessionStartFailedMint(t *testing.T) {
+// A Mint or vault failure surfaces at Fetch time: the launch stayed
+// clean — exit 0, the Grant on stdout, empty stderr — the Fetch is one
+// loud stderr line, exit 1, no token anywhere on disk, and the Service
+// logged the same failure once.
+func TestTokenFetchFailedMint(t *testing.T) {
 	cases := []struct {
 		name   string
 		status int
@@ -273,7 +339,9 @@ func TestSessionStartFailedMint(t *testing.T) {
 		setup  func(t *testing.T)
 	}{
 		{"server 500", http.StatusInternalServerError, `{"message":"nope"}`, nil},
-		{"server 422 — repo outside the installation", http.StatusUnprocessableEntity,
+		// the subtest name keeps the socket path under the unix 108-byte
+		// bind limit
+		{"server 422 — repo outside", http.StatusUnprocessableEntity,
 			`{"message":"The repository was not found or is not accessible to the installation."}`, nil},
 		{"corrupted expiry", http.StatusCreated, `{"token":"t","expires_at":"not-a-timestamp"}`, nil},
 		{"missing expiry", http.StatusCreated, `{"token":"t"}`, nil},
@@ -281,56 +349,90 @@ func TestSessionStartFailedMint(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, got := mintServer(t, tc.status, tc.body)
+			srv, _ := mintServer(t, tc.status, tc.body)
 			setForgeBase(t, srv.URL)
 			repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
-			_, rt := fakeBW(t, mintItem(t))
+			fakeBW(t, mintItem(t))
 			t.Setenv("BW_SESSION", fakeSessionKey)
 			if tc.setup != nil {
 				tc.setup(t)
 			}
+			t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+			t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
+
 			code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+			stopService(t, "4242")
+			// the launch never died on the coming failure
+			if code != 0 {
+				t.Fatalf("launch exit = %d, want 0", code)
+			}
+			if stderr != "" {
+				t.Errorf("launch stderr = %q, want empty", stderr)
+			}
+			grant := strings.TrimSuffix(stdout, "\n")
+			if grant == "" {
+				t.Fatal("launch printed no Grant")
+			}
+			t.Setenv("PERMINT_GRANT", grant)
+			code, stdout, stderr = runCLI(t, "token")
 			if code != 1 {
-				t.Errorf("exit = %d, want 1", code)
+				t.Errorf("token exit = %d, want 1", code)
 			}
 			if stdout != "" {
-				t.Errorf("stdout = %q, want empty", stdout)
+				t.Errorf("token stdout = %q, want empty", stdout)
 			}
-			if strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, "token: mint failed — ") {
-				t.Errorf("stderr = %q, want one line with the mint-failed prefix", stderr)
+			if strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, "token: fetch — ") {
+				t.Errorf("token stderr = %q, want one line with the fetch-failed prefix", stderr)
 			}
-			if _, err := os.Stat(filepath.Join(rt, "permint", "sessions", "4242", "github.com.token")); !os.IsNotExist(err) {
-				t.Errorf("token file written after a failed mint: %v", err)
+			if matches, _ := filepath.Glob(filepath.Join(sessionDir("4242"), "*.token")); len(matches) != 0 {
+				t.Errorf("token files %v after a failed mint, want none", matches)
 			}
-			if tc.name == "bw lookup fails" && len(*got) != 0 {
-				t.Errorf("forge requests = %d, want 0 — the Vault failed first", len(*got))
+			logData, err := os.ReadFile(filepath.Join(sessionDir("4242"), serviceLogFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(string(logData), "token: mint failed — "); n != 1 {
+				t.Errorf("service log holds %d mint-failed lines, want one:\n%s", n, logData)
 			}
 		})
 	}
 }
 
-// The guide after a live mint: ai-usage prints the Grant path and the
-// how-to, never the token value. gh on PATH picks the gh form; without
-// it, the raw API form — never both. With no pid, the newest Session
-// answers.
-func TestAIUsageGuide(t *testing.T) {
-	exp := time.Now().Add(time.Hour).Truncate(time.Second).UTC()
-	srv, _ := mintServer(t, http.StatusCreated, mintBody(exp))
-	setForgeBase(t, srv.URL)
-	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
-	fakeBW(t, mintItem(t))
-	t.Setenv("BW_SESSION", fakeSessionKey)
-	// spill: session-start spawns a Refresher — the sentinel keeps the
-	// spawned test child faithful to the tool, stopRefresher kills it.
-	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
-	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
-	rt := os.Getenv("XDG_RUNTIME_DIR")
+// The Fetch's closed paths: no PERMINT_GRANT, or a Grant no Service
+// serves — one stderr line, exit 1, nothing on stdout.
+func TestTokenCommandClosed(t *testing.T) {
+	t.Run("grant unset", func(t *testing.T) {
+		t.Setenv("PERMINT_GRANT", "")
+		code, stdout, stderr := runCLI(t, "token")
+		assertOneLine(t, code, 1, stdout, stderr, "token: fetch — PERMINT_GRANT is unset, no Grant to connect to")
+	})
+	t.Run("grant serves nothing", func(t *testing.T) {
+		t.Setenv("PERMINT_GRANT", filepath.Join(t.TempDir(), "absent.sock"))
+		code, stdout, stderr := runCLI(t, "token")
+		if code != 1 || stdout != "" {
+			t.Errorf("token = exit %d, stdout %q; want exit 1, no stdout", code, stdout)
+		}
+		if strings.Count(stderr, "\n") != 1 || !strings.HasPrefix(stderr, "token: fetch — ") {
+			t.Errorf("stderr = %q, want one fetch-failed line", stderr)
+		}
+	})
+}
 
-	if code, _, stderr := runCLI(t, "session-start", "4242", repo); code != 0 {
-		t.Fatalf("session-start: exit %d (stderr %q)", code, stderr)
+// The guide after a live Session: ai-usage prints the Grant path and
+// the how-to, never the token value. gh on PATH picks the gh form;
+// without it, the raw API form — never both. With no pid, the newest
+// Session answers. session-start no longer mints (slice 01), so the
+// live Session is laid down the way the v1 Refresher left it.
+func TestAIUsageGuide(t *testing.T) {
+	rt := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	if err := os.MkdirAll(sessionDir("4242"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	stopRefresher(t, "4242")
-	grant := filepath.Join(rt, "permint", "sessions", "4242", "github.com.token")
+	grant, err := writeSessionFiles("4242", "github.com", "lgh-token", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name string

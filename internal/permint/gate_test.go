@@ -156,19 +156,29 @@ func TestGateClosedBuildsNoLayout(t *testing.T) {
 	}
 }
 
-// spill: slice 03 mints on the open path, so an open Gate no longer
-// exits quietly — it now reaches the Mint and the runtime layout.
+// spill: session-start no longer mints (slice 01) — an open Gate now
+// spawns the Service and exits quietly; the sentinel bw proves the
+// launch never opens the vault.
 func TestGateOpen(t *testing.T) {
 	marker := bwSentinel(t)
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	// the sentinel keeps the spawned test child faithful to the tool
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
 	for _, origin := range []string{"https://github.com/o/r.git", "git@github.com:o/r.git"} {
 		t.Run(origin, func(t *testing.T) {
 			repo := fixtureRepo(t, "token source: permint — a trailing comment is allowed", origin)
 			code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
-			// the sentinel bw fails the Mint: a passed Gate touches Bitwarden,
-			// which a closed Gate never does.
-			assertOneLine(t, code, 1, stdout, stderr, "token: mint failed — no BW_SESSION and bw unlock failed")
-			assertBW(t, marker)
+			stopService(t, "4242")
+			if code != 0 || stderr != "" || stdout == "" {
+				t.Errorf("session-start = exit %d, stdout %q, stderr %q; want a quiet launch", code, stdout, stderr)
+			}
+			if grant := strings.TrimSuffix(stdout, "\n"); grant != grantSocket("4242") || !filepath.IsAbs(grant) {
+				t.Errorf("grant = %q, want the absolute socket path %q", grant, grantSocket("4242"))
+			}
+			if matches, _ := filepath.Glob(filepath.Join(sessionDir("4242"), "*.token")); len(matches) != 0 {
+				t.Errorf("token files %v at launch, want none — an open Gate never mints", matches)
+			}
+			assertNoBW(t, marker)
 		})
 	}
 }
