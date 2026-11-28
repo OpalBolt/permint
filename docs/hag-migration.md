@@ -107,14 +107,22 @@ remote points at `github.com`, and hag launches the agent sandboxed.
    printenv PERMINT_GRANT
    ```
 
-5. **The socket is the only grant** — every per-file read fails.
-   `service.pid` sits next to the socket in the Session directory; if
-   a `--read-file` grant had survived the migration, this read
-   succeeds, so it must be denied:
+5. **The Session directory is not readable** — no grant covers its
+   files. `service.pid` sits next to the socket in the Session
+   directory; this read must fail:
 
    ```console
    cat "$(dirname "$PERMINT_GRANT")/service.pid"
    ```
+
+   This probe proves only that: the Session dir's own files are
+   unreadable from inside the sandbox. It cannot prove the migration
+   on its own — a surviving v1 `--read-file` grant names
+   `github.com.token`, `expiry`, and `refresher.pid`, files a v2
+   Session never creates, so it would pass here too. Step 1,
+   inspecting hag's actual invocation (the nono command line or
+   profile), is the authoritative check that no per-file
+   `--read-file` grant remains.
 
 6. **A Fetch failure is one loud line.** From a host shell, stop the
    Service — the pid lives in the Session directory under
