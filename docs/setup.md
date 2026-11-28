@@ -1,0 +1,52 @@
+# Setup
+
+Set up once per machine: a GitHub App, its credentials in Bitwarden, then enroll each repo.
+
+## The GitHub App
+
+Make the App once, as the GitHub account owner:
+
+1. Settings → Developer settings → GitHub Apps → New GitHub App.
+2. Grant three permissions, each read and write: Contents, Pull requests, Issues. Leave the webhook off.
+3. Generate a private key and download the PEM. Note the App ID from the same page.
+4. Install the App on the account or org, on the repos it should reach. The install URL ends in the Installation ID: `https://github.com/settings/installations/<ID>`.
+5. Fill the Bitwarden item `permint/github.com`: the PEM in notes, `APP_ID` and `INSTALLATION_ID` in fields.
+
+## Enroll a repo
+
+Point the repo's origin remote at `github.com` and set `token source: permint` in `.scratch/projectinfo.md`. Any other value, or a missing file, closes the gate. The token reaches only the repo the origin remote names, re-derived at every mint. A repo the installation does not cover fails the mint with one stderr line.
+
+## What a mint needs
+
+- `XDG_RUNTIME_DIR` set and writable.
+- `bw` on PATH, with `BW_SESSION` set or `bw unlock` succeeding. The first fetch opens Bitwarden, so `BW_SESSION` rides the launch environment.
+
+## Install checks
+
+Export `GOPRIVATE=github.com/OpalBolt/*`, then install:
+
+```console
+go install github.com/OpalBolt/permint@latest
+```
+
+If `@latest` finds no version, tag `v0.1.0` and install `@v0.1.0`. Then check the binary. Run the round-trip against an enrolled repo:
+
+```console
+permint status                            # one stderr line, exit 1: no session
+permint session-start <pid> <repo-dir>    # prints the grant path
+permint status                            # shows a live session
+permint session-stop <pid>                # revokes and cleans up
+```
+
+A missing or broken binary is a degraded launch, not an outage: the agent runs tokenless.
+
+## State on disk
+
+Everything lives under `$XDG_RUNTIME_DIR/permint`:
+
+```text
+secrets/          per-host cache of the minting secret
+sessions/<pid>/   grant.sock, service.pid, service.log
+```
+
+No file ever holds a token: the service keeps it in memory.

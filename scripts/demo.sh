@@ -12,7 +12,7 @@
 # is not a failed demo: the one-line error the first Fetch prints is
 # exactly the behavior worth seeing.
 #
-# The LIVE run is the operator's (like install-smoke): it mints real
+# The LIVE run is the operator's: it mints real
 # tokens, pushes a demo branch to the origin repo (and deletes it), and
 # idles about 75 seconds. Every step's expected outcome is narrated in
 # the note lines — follow the Check against the output.
