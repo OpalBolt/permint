@@ -22,8 +22,13 @@ import (
 // not stopped: the suite's exit reaps the goroutine, and every test
 // gets its own path.
 func serveTemp(t *testing.T, repo string) (string, *bytes.Buffer) {
+	return serveTempAt(t, filepath.Join(t.TempDir(), grantSockFile), repo)
+}
+
+// serveTempAt is serveTemp at an exact socket path — a Session dir's
+// Grant for the CLI-level status tests.
+func serveTempAt(t *testing.T, sock, repo string) (string, *bytes.Buffer) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), grantSockFile)
 	buf := &bytes.Buffer{}
 	go func() { _ = serveSocket(sock, repo, buf) }()
 	waitFor(2*time.Second, func() bool { _, err := os.Stat(sock); return err == nil })
@@ -165,6 +170,55 @@ func TestServiceFetchMintFailureRetries(t *testing.T) {
 	}
 	if n := strings.Count(log.String(), "token: mint failed — "); n != 1 {
 		t.Errorf("service log holds %d mint-failed lines after the retry, want one:\n%s", n, log.String())
+	}
+}
+
+// STATUS before the first Fetch: Host "-", this pid, no live token,
+// zero Mints, no countdown — and answering it minted nothing.
+func TestServiceStatusBeforeFetch(t *testing.T) {
+	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	setForgeBase(t, srv.URL)
+	sock, _ := serveTemp(t, "/tmp/repo") // no Fetch: the repo is never read
+
+	want := fmt.Sprintf("OK - %d 0 0 -\n", os.Getpid())
+	if reply := rawFetch(t, sock, "STATUS"); reply != want {
+		t.Errorf("STATUS reply = %q, want %q", reply, want)
+	}
+	if len(*got) != 0 {
+		t.Errorf("forge requests = %d, want none — STATUS never mints", len(*got))
+	}
+}
+
+// STATUS after a Fetch: the Host as minted, live 1, one Mint, a
+// countdown to the Mint's Expiry — and the reply line never carries
+// the token value.
+func TestServiceStatusAfterFetch(t *testing.T) {
+	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	sock, _ := serveTemp(t, repo)
+
+	if _, err := fetchToken(sock); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	rep, err := sendStatus(sock)
+	if err != nil {
+		t.Fatalf("sendStatus: %v", err)
+	}
+	if rep.host != "github.com" || !rep.live || rep.mints != 1 || rep.pid != os.Getpid() {
+		t.Errorf("status = %+v, want github.com, live, one Mint, this pid", rep)
+	}
+	if rep.left < 3500 || rep.left > 3600 {
+		t.Errorf("status left = %d, want seconds to the hour's Expiry", rep.left)
+	}
+	reply := rawFetch(t, sock, "STATUS")
+	if !strings.HasPrefix(reply, "OK github.com ") || strings.Contains(reply, "lgh-token") {
+		t.Errorf("STATUS reply = %q, want the report line and never the token value", reply)
+	}
+	if len(*got) != 1 {
+		t.Errorf("forge requests = %d, want 1 — STATUS never mints", len(*got))
 	}
 }
 

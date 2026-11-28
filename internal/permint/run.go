@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -349,23 +350,20 @@ func waitPidGone(child int, within time.Duration) bool {
 	return pidGone(child)
 }
 
-// sessionStatus reports the newest Session or one pid's; it never prints
-// a token value. A missing Session or a non-pid is one stderr line,
+// sessionStatus reports the newest Session or one pid's, over the
+// Service socket; it never prints a token value. A missing Session, a
+// non-pid, or a Service that does not answer is one stderr line,
 // exit 1.
 func sessionStatus(pid string, stdout, stderr io.Writer) int {
 	// the sandbox contract: a granted Grant replaces the listing a
-	// per-file sandbox cannot do.
+	// per-file sandbox cannot do. The dial is the missing-Grant check:
+	// a dead socket is v1's loud line, exit 1.
 	if grant := os.Getenv("PERMINT_GRANT"); grant != "" {
-		if info, err := os.Stat(grant); err != nil || !info.Mode().IsRegular() {
-			fmt.Fprintln(stderr, "token: status — PERMINT_GRANT is set but its Grant is missing")
-			return 1
-		}
 		if pid == "" || sessionDir(pid) == filepath.Dir(grant) {
-			printStatus(filepath.Dir(grant), grant, stdout)
-			return 0
+			return statusOverSocket(grant, stdout, stderr, "PERMINT_GRANT is set but its Grant is missing")
 		}
 	}
-	var dir string
+	var grant string
 	if pid != "" {
 		if !isPid(pid) {
 			fmt.Fprintf(stderr, "token: status — pid %s is not a pid\n", pid)
@@ -375,20 +373,52 @@ func sessionStatus(pid string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "token: status — no session for pid %s\n", pid)
 			return 1
 		}
-		dir = sessionDir(pid)
+		grant = grantSocket(pid)
 	} else {
-		var err error
-		var ok bool
-		if dir, ok, err = newestSession(); err != nil {
+		dir, ok, err := newestSession()
+		if err != nil {
 			fmt.Fprintf(stderr, "token: status — %v\n", err)
 			return 1
-		} else if !ok {
+		}
+		if !ok {
 			fmt.Fprintln(stderr, "token: status — no session")
 			return 1
 		}
+		grant = filepath.Join(dir, grantSockFile)
 	}
-	printStatus(dir, "", stdout)
+	return statusOverSocket(grant, stdout, stderr, "")
+}
+
+// statusOverSocket dials one Grant, sends STATUS, and prints the
+// report. A dial failure is one stderr line, exit 1 — same contract as
+// a missing session; over the sandbox Grant the caller names it v1's
+// loud line (dialLine), elsewhere the dial's own reason says it.
+func statusOverSocket(grant string, stdout, stderr io.Writer, dialLine string) int {
+	rep, err := sendStatus(grant)
+	if err != nil {
+		var dial statusDialError
+		if errors.As(err, &dial) && dialLine != "" {
+			fmt.Fprintf(stderr, "token: status — %s\n", dialLine)
+		} else {
+			fmt.Fprintf(stderr, "token: status — %v\n", err)
+		}
+		return 1
+	}
+	printStatusReport(rep, stdout)
 	return 0
+}
+
+// printStatusReport writes the five report lines from the Service's
+// STATUS reply — the client formats, the Service only reports. It
+// cannot print a token value: the reply carries none.
+func printStatusReport(rep statusReport, stdout io.Writer) {
+	live, left := "none", "-"
+	if rep.live {
+		live = "live"
+		left = strconv.Itoa(rep.left/60) + "m" // expired reads 0m, as v1
+	}
+	fmt.Fprintf(stdout, "Host: %s\nService PID: %d\nToken: %s\nMints: %d\nTime left: %s\n",
+		rep.host, rep.pid, live, rep.mints, left)
 }
 
 // aiUsage answers the two questions a sandboxed agent asks: do I hold

@@ -2,6 +2,7 @@ package permint
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -96,52 +97,59 @@ func TestGrantEnvMissing(t *testing.T) {
 	assertOneLine(t, code, 1, stdout, stderr, "token: status — PERMINT_GRANT is set but its Grant is missing")
 }
 
-// the sandbox contract completes status from the Grant's dir: the Host
-// from the Grant's name, expiry and refresher.pid from the granted
-// files. The no-pid case keeps its Grant outside the XDG dir — which
-// holds no sessions at all — so only the env var can answer.
+// the sandbox contract completes status from the socket Grant alone:
+// the Grant sits outside the XDG dir — which holds no sessions at all —
+// so only the env var can answer, and the Service reports Host, pid,
+// liveness, Mints, and the countdown itself.
 func TestStatusGrantEnv(t *testing.T) {
-	_, dir, grant := grantFixtureAt(t, t.TempDir())
-	t.Setenv("PERMINT_GRANT", grant)
+	srv, _ := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	// the Grant outside any XDG tree: only PERMINT_GRANT can find it
+	root := t.TempDir()
+	sock, _ := serveTempAt(t, filepath.Join(root, grantSockFile), repo)
+	if _, err := fetchToken(sock); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	t.Setenv("PERMINT_GRANT", sock)
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir()) // empty: no sessions dir at all
-	assertStatusGrantEnv(t, []string{"status"}, dir)
+	assertStatusGrantEnv(t, []string{"status"})
 
-	// the pid-match branch requires the Grant at sessions/<pid> under
-	// the XDG dir, so this shape keeps the full fixture there
-	xdg, dir, grant := grantFixture(t)
-	t.Setenv("PERMINT_GRANT", grant)
-	t.Setenv("XDG_RUNTIME_DIR", xdg)
-	assertStatusGrantEnv(t, []string{"status", "4242"}, dir)
-}
-
-// assertStatusGrantEnv checks one status call: exit 0, clean stderr, and
-// the Host, Time left, and Refresher PID lines. The minutes come from
-// the expiry file itself, so the fixture's write instant can never
-// straddle a minute boundary against the print.
-func assertStatusGrantEnv(t *testing.T, args []string, dir string) {
-	t.Helper()
-	code, stdout, stderr := runCLI(t, args...)
-	if code != 0 {
-		t.Errorf("%v: exit = %d, want 0", args, code)
-	}
-	if stderr != "" {
-		t.Errorf("%v: stderr = %q, want empty", args, stderr)
-	}
-	if !strings.Contains(stdout, "Host: github.com\n") {
-		t.Errorf("%v: stdout %q missing the Host line", args, stdout)
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "expiry"))
-	if err != nil {
+	// the pid-match branch: the Grant at sessions/<pid> under the XDG dir
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	if err := os.MkdirAll(sessionDir("4242"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	exp, _ := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	want := fmt.Sprintf("Time left: %dm\n", (exp-time.Now().Unix())/60)
-	if !strings.Contains(stdout, want) {
-		t.Errorf("%v: stdout %q missing %q", args, stdout, want)
+	pidSock, _ := serveTempAt(t, grantSocket("4242"), repo)
+	if _, err := fetchToken(pidSock); err != nil {
+		t.Fatalf("fetch: %v", err)
 	}
-	wantPid := "Refresher PID: " + strconv.Itoa(os.Getpid()) + "\n"
-	if !strings.Contains(stdout, wantPid) {
-		t.Errorf("%v: stdout %q missing %q", args, stdout, wantPid)
+	t.Setenv("PERMINT_GRANT", pidSock)
+	assertStatusGrantEnv(t, []string{"status", "4242"})
+}
+
+// assertStatusGrantEnv checks one status call over the granted socket:
+// exit 0, clean stderr, and the five v2 lines with the countdown from
+// the Mint's Expiry — about an hour, floored to whole minutes. The
+// token value must never appear: the reply cannot carry one.
+func assertStatusGrantEnv(t *testing.T, args []string) {
+	t.Helper()
+	code, stdout, stderr := runCLI(t, args...)
+	if code != 0 || stderr != "" {
+		t.Errorf("%v: exit = %d, stderr = %q; want a clean report", args, code, stderr)
+	}
+	want := fmt.Sprintf("Host: github.com\nService PID: %d\nToken: live\nMints: 1\nTime left: ", os.Getpid())
+	if !strings.HasPrefix(stdout, want) {
+		t.Errorf("%v: stdout = %q, want prefix %q", args, stdout, want)
+	}
+	_, minutes, _ := strings.Cut(strings.TrimSuffix(stdout, "\n"), "Time left: ")
+	if got, err := strconv.Atoi(strings.TrimSuffix(minutes, "m")); err != nil || got < 58 || got > 60 {
+		t.Errorf("%v: Time left = %q, want about an hour in minutes", args, minutes)
+	}
+	if strings.Contains(stdout, "lgh-token") {
+		t.Errorf("%v: stdout = %q, must never contain the token value", args, stdout)
 	}
 }
 

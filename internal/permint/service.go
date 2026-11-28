@@ -38,12 +38,14 @@ func grantSocket(pid string) string {
 // scope from at Fetch time, the log its mint failures go to, its own
 // listener, and the one live Session token, held only in memory.
 type service struct {
-	repo  string
-	log   io.Writer
-	ln    net.Listener // STOP closes it to end the accept loop
-	mu    sync.Mutex
-	host  string // the Mint's own Host — the revoke must follow the token, not a remote that changed later
-	token string // empty until the first Fetch Mints
+	repo   string
+	log    io.Writer
+	ln     net.Listener // STOP closes it to end the accept loop
+	mu     sync.Mutex
+	host   string    // the Mint's own Host — the revoke must follow the token, not a remote that changed later
+	token  string    // empty until the first Fetch Mints
+	expiry time.Time // the Mint's Expiry — status's countdown source until 04 swaps in the idle-kill clock
+	mints  int       // this Service's Mint count — status reports it
 }
 
 // fetch answers a Fetch: the live token when the Service holds one;
@@ -61,12 +63,36 @@ func (s *service) fetch() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	token, _, err := mintForge.Mint(context.Background(), host, slug)
+	token, expiry, err := mintForge.Mint(context.Background(), host, slug)
 	if err != nil {
 		return "", err
 	}
-	s.host, s.token = host, token
+	s.host, s.token, s.expiry = host, token, expiry
+	s.mints++
 	return s.token, nil
+}
+
+// status answers STATUS: the Host as minted ("-" before the first
+// Mint), this pid at reply time, live 1/0, the Mint count, and seconds
+// to Expiry ("-" with no live token). The mutex makes a status racing
+// a Mint wait and report the post-Mint truth. Never the token value.
+func (s *service) status() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	host := s.host
+	if host == "" {
+		host = "-"
+	}
+	live, left := "0", "-"
+	if s.token != "" {
+		live = "1"
+		remaining := s.expiry.Unix() - time.Now().Unix()
+		if remaining < 0 {
+			remaining = 0 // expired reads zero, as the minute floor does on stdout
+		}
+		left = strconv.FormatInt(remaining, 10)
+	}
+	return fmt.Sprintf("%s %d %s %d %s", host, os.Getpid(), live, s.mints, left)
 }
 
 // revokeIfLive revokes the one live token and clears it: an
@@ -108,6 +134,8 @@ func (s *service) handle(conn net.Conn) {
 		err := s.revokeIfLive()
 		s.reply(conn, "stopped", err)
 		_ = s.ln.Close()
+	case "STATUS":
+		s.reply(conn, s.status(), nil)
 	default:
 		s.reply(conn, "", fmt.Errorf("unknown verb %q", verb))
 	}
@@ -208,6 +236,74 @@ func fetchToken(grant string) (string, error) {
 	default:
 		return "", fmt.Errorf("bad reply from %s: %q", grant, line)
 	}
+}
+
+// statusReport is the parsed STATUS reply: the Host as minted, the
+// Service's pid, whether a token is live, the Mint count, and seconds
+// to Expiry (-1 with no live token). No token value ever rides in it.
+type statusReport struct {
+	host  string
+	pid   int
+	live  bool
+	mints int
+	left  int
+}
+
+// statusDialError marks the STATUS client's failure to reach the socket
+// — the Grant missing or its Service dead — so status can answer with
+// the sandbox contract's own loud line instead of the raw dial reason.
+type statusDialError struct{ err error }
+
+func (e statusDialError) Error() string { return e.err.Error() }
+func (e statusDialError) Unwrap() error { return e.err }
+
+// sendStatus is the client half of the STATUS verb: dial the Grant,
+// send one STATUS line, read one line back — `OK <host> <pid> <live>
+// <mints> <left>`. A dial failure comes back as a statusDialError; an
+// ERR reply or a bad line is the error the Service named.
+func sendStatus(grant string) (statusReport, error) {
+	conn, err := net.Dial("unix", grant)
+	if err != nil {
+		return statusReport{}, statusDialError{fmt.Errorf("cannot connect to %s: %w", grant, err)}
+	}
+	defer conn.Close()
+	// a hung Service must not hang the status; a status reads memory only
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(conn, "STATUS\n"); err != nil {
+		return statusReport{}, fmt.Errorf("cannot send the status to %s: %w", grant, err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return statusReport{}, fmt.Errorf("cannot read the reply from %s: %w", grant, err)
+	}
+	verb, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+	if verb != "OK" {
+		if verb == "ERR" {
+			return statusReport{}, errors.New(rest)
+		}
+		return statusReport{}, fmt.Errorf("bad reply from %s: %q", grant, line)
+	}
+	bad := func() (statusReport, error) {
+		return statusReport{}, fmt.Errorf("bad status reply from %s: %q", grant, line)
+	}
+	fields := strings.Fields(rest)
+	if len(fields) != 5 {
+		return bad()
+	}
+	rep := statusReport{host: fields[0]}
+	if rep.pid, err = strconv.Atoi(fields[1]); err != nil {
+		return bad()
+	}
+	rep.live = fields[2] == "1"
+	if rep.mints, err = strconv.Atoi(fields[3]); err != nil {
+		return bad()
+	}
+	if fields[4] == "-" {
+		rep.left = -1
+	} else if rep.left, err = strconv.Atoi(fields[4]); err != nil {
+		return bad()
+	}
+	return rep, nil
 }
 
 // stopReplyError is the Service's own ERR reply to a STOP — the revoke
