@@ -132,7 +132,7 @@ func newRoot() *cobra.Command {
 	})
 	root.AddCommand(&cobra.Command{
 		Use:   "ai-usage [<pid>]",
-		Short: "tell the agent its Grant path and how to use the token",
+		Short: "tell the agent how to Fetch and use the token",
 		Args:  usageArgs(cobra.RangeArgs(0, 1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pid := ""

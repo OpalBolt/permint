@@ -53,7 +53,7 @@ func TestAIUsageGrantEnv(t *testing.T) {
 	}
 	assertAIUsageGuide(t, stdout, want, "curl ")
 
-	// a pid naming a different Session still answers for itself
+	// a pid naming a different Session gets the no-session line
 	code, stdout, stderr = runCLI(t, "ai-usage", "999999")
 	assertOneLine(t, code, 1, stdout, stderr, "token: ai-usage — no session for pid 999999")
 }
