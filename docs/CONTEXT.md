@@ -73,8 +73,9 @@ _Avoid_: wrapper, runner
 
 **Sandbox contract**:
 What a Launcher implements so a sandboxed agent can use its Grant:
-export `PERMINT_GRANT` and grant the sandbox read on the Grant, the
-expiry, and the refresher pid. nono is the reference example.
+export `PERMINT_GRANT`, keep it visible past the sandbox's environment
+filtering, and grant the sandbox read on the Grant, the expiry, and
+the refresher pid. nono is the reference example.
 _Avoid_: integration, wiring
 
 **Grant**:

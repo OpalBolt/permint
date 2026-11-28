@@ -63,8 +63,26 @@ PERMINT_GRANT="$grant" nono run \
   --read-file "$grant" \
   --read-file "$(dirname "$grant")/expiry" \
   --read-file "$(dirname "$grant")/refresher.pid" \
+  --env-credential-map env://PERMINT_GRANT PERMINT_GRANT \
   -- <agent-command>
 ```
+
+`PERMINT_GRANT` must reach the agent, and nono's environment filtering
+can drop it. A profile that sets `environment.allow_vars` passes only
+the names it lists, and `deny_vars` strips a name even when the
+profile lists it too. Either add `PERMINT_GRANT` to `allow_vars`, or
+keep the `--env-credential-map` line above: an injected credential
+bypasses both filters. The map reads the value the Launcher exported
+and hands it to the sandboxed command under the same name.
+
+`PERMINT_GRANT` is the only variable the sandboxed side needs. The
+mint's own environment — `BW_SESSION` and `XDG_RUNTIME_DIR` — stays
+with the Launcher, outside the sandbox, where `session-start` runs. Do
+not map them in: `BW_SESSION` unlocks the vault that holds the App
+private key, so it outranks the Session token, and `XDG_RUNTIME_DIR`
+only feeds `sessions/` listing, which the sandbox denies anyway. A
+closed Gate prints no Grant and exits 0, so that launch adds no
+`--read-file` and no map — it stays tokenless.
 
 Never `--read` on `sessions/` — that hands the agent every other
 Session's token file. `refresher.log` stays out too: it is diagnostics
@@ -113,7 +131,8 @@ sessions/<pid>/   github.com.token, expiry, refresher.pid, refresher.log
 ```
 
 The sandbox reads the token file, `expiry`, and `refresher.pid` —
-never `refresher.log`, never another Session's files.
+never `refresher.log`, never another Session's files. It reads them as
+the three paths the Launcher granted, not by listing `sessions/`.
 
 ## Exit codes
 
