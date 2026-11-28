@@ -421,23 +421,19 @@ func printStatusReport(rep statusReport, stdout io.Writer) {
 
 // aiUsage answers the two questions a sandboxed agent asks: do I hold
 // a Session token, and how do I use it. One guide on stdout, addressed
-// to the agent, carrying the Grant path but never the token value.
-// Every miss is one stderr line that names the cause, exit 1 —
-// status's contract, with the why spelled out.
+// to the agent, teaching the Fetch pattern but never a token value and
+// never a file to cat. Every miss is one stderr line that names the
+// cause, exit 1 — status's contract, with the why spelled out.
 func aiUsage(pid string, stdout, stderr io.Writer) int {
 	// the sandbox contract: a granted Grant replaces the listing a
-	// per-file sandbox cannot do.
+	// per-file sandbox cannot do. The dial is the missing-Grant check:
+	// a dead socket is v1's loud line, exit 1.
 	if grant := os.Getenv("PERMINT_GRANT"); grant != "" {
-		if info, err := os.Stat(grant); err != nil || !info.Mode().IsRegular() {
-			fmt.Fprintln(stderr, "token: ai-usage — PERMINT_GRANT is set but its Grant is missing")
-			return 1
-		}
 		if pid == "" || sessionDir(pid) == filepath.Dir(grant) {
-			printAIUsage(grant, stdout)
-			return 0
+			return usageOverSocket(grant, stdout, stderr, "PERMINT_GRANT is set but its Grant is missing")
 		}
 	}
-	var dir string
+	var grant string
 	if pid != "" {
 		if !isPid(pid) {
 			fmt.Fprintf(stderr, "token: ai-usage — pid %s is not a pid\n", pid)
@@ -447,7 +443,7 @@ func aiUsage(pid string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "token: ai-usage — no session for pid %s\n", pid)
 			return 1
 		}
-		dir = sessionDir(pid)
+		grant = grantSocket(pid)
 	} else {
 		if os.Getenv("XDG_RUNTIME_DIR") == "" {
 			fmt.Fprintln(stderr, "token: ai-usage — XDG_RUNTIME_DIR is unset, no Session can exist here")
@@ -455,6 +451,7 @@ func aiUsage(pid string, stdout, stderr io.Writer) int {
 		}
 		var err error
 		var ok bool
+		var dir string
 		if dir, ok, err = newestSession(); err != nil {
 			fmt.Fprintf(stderr, "token: ai-usage — %v\n", err)
 			return 1
@@ -462,17 +459,28 @@ func aiUsage(pid string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "token: ai-usage — no session: this launch is tokenless (closed Gate or failed Mint)")
 			return 1
 		}
+		grant = filepath.Join(dir, grantSockFile)
 	}
-	grant, err := firstTokenFile(dir)
-	if err != nil {
-		fmt.Fprintf(stderr, "token: ai-usage — %v\n", err)
+	return usageOverSocket(grant, stdout, stderr, "")
+}
+
+// usageOverSocket dials one Grant and prints the guide when a Service
+// answers — the dial is the live-Session check; the guide needs
+// nothing from the reply. A dial failure is one stderr line, exit 1 —
+// same contract as a missing session; over the sandbox Grant the
+// caller names it v1's loud line (dialLine), elsewhere the dial's own
+// reason says it.
+func usageOverSocket(grant string, stdout, stderr io.Writer, dialLine string) int {
+	if _, err := sendStatus(grant); err != nil {
+		var dial statusDialError
+		if errors.As(err, &dial) && dialLine != "" {
+			fmt.Fprintf(stderr, "token: ai-usage — %s\n", dialLine)
+		} else {
+			fmt.Fprintf(stderr, "token: ai-usage — %v\n", err)
+		}
 		return 1
 	}
-	if grant == "" {
-		fmt.Fprintln(stderr, "token: ai-usage — the Session holds no token file (failed Mint)")
-		return 1
-	}
-	printAIUsage(grant, stdout)
+	printAIUsage(stdout)
 	return 0
 }
 

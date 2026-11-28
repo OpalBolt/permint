@@ -11,74 +11,47 @@ import (
 	"time"
 )
 
-// grantFixture lays out one Session dir with a Grant, expiry, and
-// refresher.pid under the temp XDG dir (sessions/4242), and returns
-// the paths.
-func grantFixture(t *testing.T) (xdg, dir, grant string) {
+// withGh pins the gh seam so a guide's variant is deterministic
+// regardless of the host's PATH.
+func withGh(t *testing.T) {
 	t.Helper()
-	return grantFixtureAt(t, t.TempDir())
+	saved := lookGh
+	lookGh = func(string) (string, error) { return "/usr/bin/gh", nil }
+	t.Cleanup(func() { lookGh = saved })
 }
 
-// grantFixtureAt lays out the same files under root, wherever root
-// lives: a standalone root outside the XDG dir lets a test prove the
-// env var answers without any listing.
-func grantFixtureAt(t *testing.T, root string) (xdg, dir, grant string) {
-	t.Helper()
-	xdg = root
-	dir = filepath.Join(xdg, "permint", "sessions", "4242")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	grant = filepath.Join(dir, "github.com.token")
-	if err := os.WriteFile(grant, []byte("t\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	expiry := strconv.FormatInt(time.Now().Add(90*time.Minute).Unix(), 10) + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "expiry"), []byte(expiry), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pid := strconv.Itoa(os.Getpid()) + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "refresher.pid"), []byte(pid), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return xdg, dir, grant
-}
-
-// the sandbox contract: PERMINT_GRANT answers ai-usage without listing,
-// for the named pid and for none; other pids keep their own path. The
-// no-pid case keeps its Grant outside the XDG dir — which holds no
-// sessions at all — so only the env var can answer.
+// the sandbox contract: a Service that answers over PERMINT_GRANT is
+// the live Session, and the guide answers without listing, for no pid
+// and for the named pid; other pids keep their own path. The no-pid
+// case keeps its Grant outside the XDG dir — which holds no sessions
+// at all — so only the env var can answer.
 func TestAIUsageGrantEnv(t *testing.T) {
-	_, _, grant := grantFixtureAt(t, t.TempDir())
-	t.Setenv("PERMINT_GRANT", grant)
+	withGh(t)
+	want := `GH_TOKEN="$(permint token)" gh issue create`
+
+	// only-the-Grant proof: the socket outside any XDG tree, the XDG
+	// dir empty
+	sock, _ := serveTempAt(t, filepath.Join(t.TempDir(), grantSockFile), "/tmp/repo")
+	t.Setenv("PERMINT_GRANT", sock)
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir()) // empty: no sessions dir at all
-
 	code, stdout, stderr := runCLI(t, "ai-usage")
-	if code != 0 {
-		t.Errorf("ai-usage: exit = %d, want 0", code)
+	if code != 0 || stderr != "" {
+		t.Errorf("ai-usage: exit = %d, stderr = %q; want the guide", code, stderr)
 	}
-	if stderr != "" {
-		t.Errorf("ai-usage: stderr = %q, want empty", stderr)
-	}
-	if !strings.Contains(stdout, grant) {
-		t.Errorf("ai-usage: stdout missing the grant path %s", grant)
-	}
+	assertAIUsageGuide(t, stdout, want, "curl ")
 
-	// the pid-match branch requires the Grant at sessions/<pid> under
-	// the XDG dir, so this shape keeps the full fixture there
-	xdg, _, pidGrant := grantFixture(t)
-	t.Setenv("PERMINT_GRANT", pidGrant)
-	t.Setenv("XDG_RUNTIME_DIR", xdg)
+	// the pid-match branch: the Grant at sessions/<pid> under the XDG dir
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	if err := os.MkdirAll(sessionDir("4242"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pidSock, _ := serveTempAt(t, grantSocket("4242"), "/tmp/repo")
+	t.Setenv("PERMINT_GRANT", pidSock)
 	code, stdout, stderr = runCLI(t, "ai-usage", "4242")
-	if code != 0 {
-		t.Errorf("ai-usage 4242: exit = %d, want 0", code)
+	if code != 0 || stderr != "" {
+		t.Errorf("ai-usage 4242: exit = %d, stderr = %q; want the guide", code, stderr)
 	}
-	if stderr != "" {
-		t.Errorf("ai-usage 4242: stderr = %q, want empty", stderr)
-	}
-	if !strings.Contains(stdout, pidGrant) {
-		t.Errorf("ai-usage 4242: stdout missing the grant path %s", pidGrant)
-	}
+	assertAIUsageGuide(t, stdout, want, "curl ")
 
 	// a pid naming a different Session still answers for itself
 	code, stdout, stderr = runCLI(t, "ai-usage", "999999")
@@ -181,8 +154,9 @@ func TestDiscoveryDenied(t *testing.T) {
 		}
 	}
 
-	// a session dir that stats OK but cannot be read: ai-usage names the
-	// pid path's own denial
+	// a session dir that stats OK but cannot be read: the pid path
+	// dials the socket inside it, and the denial surfaces loud — v1's
+	// cannot-list contract, over the v2 dial
 	_ = os.Chmod(sessions, 0o700) // read the parent again to reach the child
 	if err := os.MkdirAll(filepath.Join(sessions, "4242"), 0o700); err != nil {
 		t.Fatal(err)
@@ -196,7 +170,8 @@ func TestDiscoveryDenied(t *testing.T) {
 	if code != 1 {
 		t.Errorf("ai-usage 4242: exit = %d, want 1", code)
 	}
-	if !strings.HasPrefix(stderr, "token: ai-usage — cannot list ") {
-		t.Errorf("ai-usage 4242: stderr = %q, want a cannot-list prefix", stderr)
+	if !strings.HasPrefix(stderr, "token: ai-usage — cannot connect to ") ||
+		!strings.Contains(stderr, "permission denied") {
+		t.Errorf("ai-usage 4242: stderr = %q, want a loud permission-denied dial line", stderr)
 	}
 }

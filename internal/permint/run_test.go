@@ -97,14 +97,17 @@ func TestAIUsageClosed(t *testing.T) {
 		code, stdout, stderr := runCLI(t, "ai-usage", "../../..")
 		assertOneLine(t, code, 1, stdout, stderr, "token: ai-usage — pid ../../.. is not a pid")
 	})
-	t.Run("session without a token file", func(t *testing.T) {
+	t.Run("session whose Grant socket is gone", func(t *testing.T) {
 		xdg := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(xdg, "permint", "sessions", "4242"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("XDG_RUNTIME_DIR", xdg)
 		code, stdout, stderr := runCLI(t, "ai-usage", "4242")
-		assertOneLine(t, code, 1, stdout, stderr, "token: ai-usage — the Session holds no token file (failed Mint)")
+		if code != 1 || stdout != "" || strings.Count(stderr, "\n") != 1 ||
+			!strings.HasPrefix(stderr, "token: ai-usage — cannot connect to "+grantSocket("4242")) {
+			t.Errorf("ai-usage 4242: exit %d, stdout %q, stderr %q; want one dead-socket line", code, stdout, stderr)
+		}
 	})
 	assertNoBW(t, marker)
 }
@@ -480,21 +483,45 @@ func TestTokenCommandClosed(t *testing.T) {
 	})
 }
 
-// The guide after a live Session: ai-usage prints the Grant path and
-// the how-to, never the token value. gh on PATH picks the gh form;
-// without it, the raw API form — never both. With no pid, the newest
-// Session answers. session-start no longer mints (slice 01), so the
-// live Session is laid down the way the v1 Refresher left it.
+// assertAIUsageGuide checks the v2 guide on stdout: the Fetch pattern,
+// the free push, and the failure rule — never a token value, never a
+// file to cat. The gh variant's want and ban come from the caller.
+func assertAIUsageGuide(t *testing.T, stdout, want, ban string) {
+	t.Helper()
+	for _, s := range []string{
+		want,
+		"permint token",
+		"git push",
+		"the credential helper is already wired",
+		"flag it to the operator",
+		"do not retry in a loop",
+		"Never echo the token value",
+		"permint status",
+	} {
+		if !strings.Contains(stdout, s) {
+			t.Errorf("guide missing %q\n%s", s, stdout)
+		}
+	}
+	for _, banned := range []string{"$(cat", "lgh-token", "x-access-token", ban} {
+		if strings.Contains(stdout, banned) {
+			t.Errorf("guide must not contain %q\n%s", banned, stdout)
+		}
+	}
+}
+
+// The guide in a live Session: a Service that answers is the live
+// Session, and ai-usage prints the Fetch pattern — how to Fetch, the
+// free push, the failure rule — never a token value, never a file to
+// cat. gh on PATH picks the gh form; without it, the raw API form —
+// never both. The pid arg and the newest-session listing reach the
+// same guide.
 func TestAIUsageGuide(t *testing.T) {
-	rt := t.TempDir()
-	t.Setenv("XDG_RUNTIME_DIR", rt)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("PERMINT_GRANT", "") // the host-side reach: the pid arg and the newest session
 	if err := os.MkdirAll(sessionDir("4242"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	grant, err := writeSessionFiles("4242", "github.com", "lgh-token", time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
+	serveTempAt(t, grantSocket("4242"), "/tmp/repo")
 
 	for _, tc := range []struct {
 		name string
@@ -502,17 +529,16 @@ func TestAIUsageGuide(t *testing.T) {
 		want string
 		ban  string
 	}{
-		{"gh on PATH", true, `GH_TOKEN="$(cat ` + grant + `)" gh issue create`, "curl "},
-		{"no gh", false, `"Authorization: Bearer $(cat ` + grant + `)"`, "GH_TOKEN"},
+		{"gh on PATH", true, `GH_TOKEN="$(permint token)" gh issue create`, "curl "},
+		{"no gh", false, `"Authorization: Bearer $(permint token)"`, "GH_TOKEN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			saved := lookGh
-			if tc.gh {
-				lookGh = func(string) (string, error) { return "/usr/bin/gh", nil }
-			} else {
+			withGh(t)
+			if !tc.gh {
+				saved := lookGh
 				lookGh = func(string) (string, error) { return "", exec.ErrNotFound }
+				t.Cleanup(func() { lookGh = saved })
 			}
-			t.Cleanup(func() { lookGh = saved })
 
 			for _, args := range [][]string{{"ai-usage", "4242"}, {"ai-usage"}} {
 				code, stdout, stderr := runCLI(t, args...)
@@ -522,23 +548,7 @@ func TestAIUsageGuide(t *testing.T) {
 				if stderr != "" {
 					t.Errorf("%v: stderr = %q, want empty", args, stderr)
 				}
-				for _, want := range []string{
-					grant,
-					tc.want,
-					"git push https://x-access-token:$(cat " + grant + ")@github.com/",
-					"reaches only the repo the origin remote names",
-					"Never echo the token value",
-				} {
-					if !strings.Contains(stdout, want) {
-						t.Errorf("%v: guide missing %q\n%s", args, want, stdout)
-					}
-				}
-				if strings.Contains(stdout, "lgh-token") {
-					t.Errorf("%v: the guide leaks the token value\n%s", args, stdout)
-				}
-				if strings.Contains(stdout, tc.ban) {
-					t.Errorf("%v: guide shows both how-to forms\n%s", args, stdout)
-				}
+				assertAIUsageGuide(t, stdout, tc.want, tc.ban)
 			}
 		})
 	}
