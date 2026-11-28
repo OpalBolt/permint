@@ -26,5 +26,5 @@ description = "Remove the built binary"
 run = "rm -f permint"
 
 [tasks.demo]
-description = "Live walkthrough: closed paths, a real mint, and the revoke"
+description = "The Check, live: session-start, a free push, gh, the wrong-repo 404, the idle-kill 401"
 run = "bash scripts/demo.sh"

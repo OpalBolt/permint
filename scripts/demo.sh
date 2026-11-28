@@ -1,29 +1,23 @@
 #!/usr/bin/env bash
-# permint live demo: one Session's whole life, in person.
+# permint live demo: the spec's Check, in person.
 #
-# The error tour comes first — permint's closed paths, no Bitwarden, no
-# GitHub, nothing written. Then a live mint on a throwaway enrolled
-# repo: real Bitwarden, real api.github.com, one real 1h token, then
-# status and the agent's ai-usage, then the revoke. A failed mint is
-# not a failed demo: the one-line error it prints is exactly the
-# behavior worth seeing.
+# A throwaway enrolled repo, a real Service, real Bitwarden and
+# api.github.com. The Check walks one Session end to end: session-start,
+# a git push with no token effort (the wired helper Fetches), the gh
+# composition, a call against a different repo that fails — the Repo
+# scope holds — and, one idle minute later, a push carrying the held
+# token that 401s while the Session still runs, and the recovery: the
+# next helper push Fetches fresh with no operator action. The error tour
+# comes first — permint's closed paths, nothing written. A failed mint
+# is not a failed demo: the one-line error the first Fetch prints is
+# exactly the behavior worth seeing.
 #
-# --issue (mise run demo -- --issue) proves the token live: an issue
-# write fails before the mint, succeeds with the minted token, and
-# fails again with the same token after the revoke.
+# The LIVE run is the operator's (like install-smoke): it mints real
+# tokens, pushes a demo branch to the origin repo (and deletes it), and
+# idles about 75 seconds. Every step's expected outcome is narrated in
+# the note lines — follow the Check against the output.
 
 set -u
-
-want_issue=0
-for arg in "$@"; do
-	case $arg in
-	--issue) want_issue=1 ;;
-	*)
-		printf 'unknown demo option: %s\n' "$arg" >&2
-		exit 2
-		;;
-	esac
-done
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 bin="$repo/permint"
@@ -32,34 +26,44 @@ dead_pid=999983                   # a pid with no Session, for the stop error
 demo_root=$(mktemp -d)
 demo_repo="$demo_root/permint-demo-repo"
 sessdir="${XDG_RUNTIME_DIR:-/nonexistent}/permint/sessions/$pid"
+demo_branch=permint-demo
+scope_repo=octocat/Hello-World # a stable repo outside the Session's scope
 
 step() { printf '\n=== %s ===\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
 run() {
+	local rc
 	printf '\n$ %s\n' "$*"
 	"$@"
-	printf '[exit %d]\n' "$?"
+	rc=$?
+	printf '[exit %d]\n' "$rc"
+	return "$rc"
 }
 
-# issue_post makes one live POST to the repo's issues endpoint and
-# prints the HTTP status with the issue url or GitHub's message — the
-# --issue proof. The token value rides only in the header, never the
-# output.
-issue_post() {
+# masked prints the held token the way status never does — first 8 and
+# last 4 only, so no step of this demo ever prints a token value.
+masked() {
+	printf '%s…%s' "${1:0:8}" "${1: -4}"
+}
+
+# repo_view makes one live GET to the repos endpoint and prints the
+# HTTP status with the repo's name or GitHub's message — the raw-API
+# form of the Check's gh composition, so the demo needs no gh. The
+# token value rides only in the header, never the output.
+repo_view() {
 	local auth=()
-	if [ -n "$1" ]; then auth=(-H "Authorization: Bearer $1"); fi
+	if [ -n "$2" ]; then auth=(-H "Authorization: Bearer $2"); fi
 	local resp code body
-	resp=$(curl -sS --max-time 15 -w '\n%{http_code}' -X POST \
-		"https://api.github.com/repos/$slug/issues" \
+	resp=$(curl -sS --max-time 15 -w '\n%{http_code}' \
+		"https://api.github.com/repos/$1" \
 		-H "Accept: application/vnd.github+json" \
-		"${auth[@]}" \
-		-d "{\"title\":\"permint demo — token proof $(date -u '+%Y-%m-%d %H:%M UTC')\",\"body\":\"Created by the permint live demo with a Session token scoped to this repo; the token is revoked right after. Safe to close.\"}") || return 1
+		"${auth[@]}") || return 1
 	code=${resp##*$'\n'}
 	body=${resp%$'\n'*}
 	printf '    HTTP %s — ' "$code"
 	local out
-	if out=$(printf '%s' "$body" | grep -o -m1 '"html_url": *"[^"]*"'); then
-		printf 'created: %s\n' "$(printf '%s' "$out" | cut -d'"' -f4)"
+	if out=$(printf '%s' "$body" | grep -o -m1 '"full_name": *"[^"]*"'); then
+		printf '%s\n' "$(printf '%s' "$out" | cut -d'"' -f4)"
 	elif out=$(printf '%s' "$body" | grep -o -m1 '"message": *"[^"]*"'); then
 		printf '%s\n' "$(printf '%s' "$out" | cut -d'"' -f4)"
 	else
@@ -78,14 +82,14 @@ trap cleanup EXIT
 step "1. build"
 (cd "$repo" && go build -o permint ./cmd/permint) || exit 1
 
-step "2. preflight — what a mint needs"
+step "2. preflight — what the first Fetch needs"
 printf '    XDG_RUNTIME_DIR: %s\n' "${XDG_RUNTIME_DIR:-<unset>}"
 printf '    BW_SESSION: %s\n' "${BW_SESSION:+set}${BW_SESSION:-unset}"
 origin=$(git -C "$repo" remote get-url origin 2>/dev/null) ||
 	origin=https://github.com/OpalBolt/permint.git
 printf '    origin: %s\n' "$origin"
-# the slug is the repo the minted token is scoped to — where an issue
-# proof must write; both origin url forms yield owner/name
+# the slug is the repo the Session's token is scoped to — the repo the
+# demo pushes to; both origin url forms yield owner/name
 case $origin in
 *://*)
 	slug=${origin#*://}
@@ -95,19 +99,23 @@ case $origin in
 *) slug=$origin ;;
 esac
 slug=${slug%.git}
+# the demo's pushes all go over https, whatever scheme origin uses —
+# that is the only transport the credential helper and the held-token
+# URL speak
+https_url="https://github.com/$slug.git"
 if command -v bw >/dev/null; then
 	if [ -z "${BW_SESSION:-}" ]; then
-		note "BW_SESSION is unset; permint's own 'bw unlock' child gets no TTY,"
-		note "so unlock here once — the mint below then runs with it:"
+		note "BW_SESSION is unset; the first Fetch's own 'bw unlock' child gets no TTY,"
+		note "so unlock here once — the Fetches below then run with it:"
 		if key=$(bw unlock --raw); then
 			export BW_SESSION="$key"
 			note "BW_SESSION set for this demo"
 		else
-			note "unlock failed — the mint will show its one-line error"
+			note "unlock failed — the first Fetch will show its one-line error"
 		fi
 	fi
 else
-	note "bw is not on PATH — the mint will show its one-line error"
+	note "bw is not on PATH — the first Fetch will show its one-line error"
 fi
 
 step "3. error tour — the closed paths (nothing is written)"
@@ -118,7 +126,7 @@ mkdir -p "$demo_repo/.scratch"
 printf 'token source: bogus\n' >"$demo_repo/.scratch/projectinfo.md"
 
 run "$bin" session-start "$pid" "$demo_repo"
-note "a closed Gate is a tokenless launch: exit 0, nothing on stdout"
+note "a closed Gate is a tokenless launch: exit 0, nothing on stdout, no Service"
 
 run "$bin" session-start not-a-pid "$demo_repo"
 note "a non-pid never reaches a path"
@@ -140,61 +148,111 @@ note "an empty repo carrying both is fully enrolled, no clone needed"
 
 step "5. open Gate, gone runtime"
 run env -u XDG_RUNTIME_DIR "$bin" session-start "$pid" "$demo_repo"
-note "still a tokenless launch — a broken runtime dir is never a mint failure"
+note "still a tokenless launch — a broken runtime dir is never a failed launch"
 
-step "6. the live mint"
-note "Bitwarden item 'permint/github.com' → api.github.com:"
-if [ "$want_issue" = 1 ]; then
-	printf '\n$ curl -X POST api.github.com/repos/%s/issues   (no token yet)\n' "$slug"
-	issue_post ""
-	note "no token, no write — now mint one:"
+step "6. session-start — the Service, on a one-minute idle window"
+note "PERMINT_IDLE_KILL=1 shrinks the idle window to one minute, so the"
+note "idle kill below stays inside a demo; the Service reads it at spawn:"
+run env PERMINT_IDLE_KILL=1 "$bin" session-start "$pid" "$demo_repo"
+note "the printed Grant is the Service's socket. Inside the Session dir:"
+ls -l "$sessdir"
+note "grant.sock, service.pid, service.log — three files, none a token:"
+note "the token lives in the Service's memory, minted on the first Fetch"
+note "the secrets/ cache dir waits empty; the first Fetch warms it"
+
+step "7. the free push"
+note "the launch wiring, all environment: the Grant plus git's credential"
+note "helper pointed at the built binary — no file writes, no token effort:"
+export PERMINT_GRANT="$sessdir/grant.sock"
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=credential.helper
+export GIT_CONFIG_VALUE_0="!$bin _credential"
+git -C "$demo_repo" remote set-url origin "$https_url"
+git -C "$demo_repo" add -A
+git -C "$demo_repo" -c user.name=permint-demo -c user.email=permint-demo@example.com \
+	commit -qm "permint demo commit"
+run "$bin" status "$pid"
+note "Token: none — no token until something Fetches; now push, needing nothing:"
+if run env GIT_TERMINAL_PROMPT=0 git -C "$demo_repo" push origin "HEAD:refs/heads/$demo_branch"; then
+	note "no token was ever typed or exported — the wired helper fetched mid-push"
+	run "$bin" status "$pid"
+	note "Token: live, Mints: 1 — the push's own helper Fetch did the minting"
+	run git -C "$demo_repo" push origin --delete "$demo_branch"
+	note "the demo branch is gone again; the operator's repo stays clean"
+else
+	run "$bin" status "$pid"
+	note "a failed Fetch is not a failed demo: when permint cannot mint, the"
+	note "helper prints one loud line and the push fails. Fix what it names"
+	note "(bw item, BW_SESSION, network) and rerun: mise run demo"
+	exit 0
 fi
-run "$bin" session-start "$pid" "$demo_repo"
 
-token_file=
-for f in "$sessdir"/*.token; do
-	if [ -f "$f" ]; then token_file=$f; fi
-done
-
-# a mint failure still leaves the empty sessions/<pid> dir behind —
-# createRuntime runs before the mint — so the token file is the signal
-if [ -n "$token_file" ]; then
-	step "7. the Session"
-	ls -l "$sessdir"
-	t=$(cat "$token_file")
-	printf '    token (masked; the full value is the 0600 file, %d chars): %s…%s\n' \
-		"${#t}" "${t:0:8}" "${t: -4}"
-	printf '    expiry: %s\n' "$(date -u -d "@$(cat "$sessdir/expiry")" '+%H:%M UTC %Y-%m-%d')"
-	note "the Vault's cache beside it — warm now, later launches never touch Bitwarden:"
-	ls -l "${XDG_RUNTIME_DIR}/permint/secrets" 2>/dev/null
-	if [ -f "$sessdir/refresher.pid" ]; then
-		note "the Refresher pid $(cat "$sessdir/refresher.pid") is asleep — it wakes"
-		note "at expiry minus 10 minutes and re-mints; status reports all of it:"
-	fi
-	run "$bin" status "$pid"
-	run "$bin" ai-usage "$pid"
-	note "the agent's half of the contract: the Grant path and the write recipe —"
-	note "the --issue proof below follows that recipe, with curl so it needs no gh"
-	if [ "$want_issue" = 1 ]; then
-		printf '\n$ curl -X POST api.github.com/repos/%s/issues   (with the minted token)\n' "$slug"
-		issue_post "$t"
-		note "one real issue lands on $slug per --issue run — close or delete it as you like"
-	fi
-
-	step "8. session-stop — revoke, kill, clean"
-	note "a live DELETE to api.github.com carrying the token itself:"
-	run "$bin" session-stop "$pid"
-	note "the token is dead at GitHub now, not just gone from disk"
-	run "$bin" status "$pid"
-	if [ "$want_issue" = 1 ]; then
-		printf '\n$ curl -X POST api.github.com/repos/%s/issues   (the SAME token, post-revoke)\n' "$slug"
-		issue_post "$t"
-		note "the token that just created the issue is now dead: 401 Bad credentials"
+step "8. the composition — gh on the Session token"
+if command -v gh >/dev/null; then
+	# shellcheck disable=SC2016 # the printed command form is the narration
+	printf '\n$ GH_TOKEN="$(permint token)" gh repo view %s\n' "$slug"
+	if GH_TOKEN="$("$bin" token)" gh repo view "$slug"; then
+		note "gh never holds the token — each call Fetches fresh into GH_TOKEN"
 	fi
 else
-	note "the mint failed — that one line above is permint's whole failure report."
-	note "fix what it names (bw item, BW_SESSION, network) and rerun: mise run demo"
+	note "gh is not on PATH — the same call in raw curl form, one GET:"
+	# shellcheck disable=SC2016 # the printed command form is the narration
+	printf '\n$ curl api.github.com/repos/%s   (Authorization: Bearer $(permint token))\n' "$slug"
+	repo_view "$slug" "$("$bin" token)"
+	note "the token rode only in the header; the reply names the repo"
 fi
+
+step "9. the Repo scope holds"
+note "the same call against a repo the Session was never opened for:"
+if command -v gh >/dev/null; then
+	# shellcheck disable=SC2016 # the printed command form is the narration
+	printf '\n$ GH_TOKEN="$(permint token)" gh repo view %s\n' "$scope_repo"
+	if GH_TOKEN="$("$bin" token)" gh repo view "$scope_repo"; then
+		note "unexpected: the other repo answered — the Repo scope did not hold"
+	else
+		note "404 — GitHub hides a repo the token cannot reach: exactly one repo, no more"
+	fi
+else
+	printf '\n$ curl api.github.com/repos/%s   (with the Session token)\n' "$scope_repo"
+	repo_view "$scope_repo" "$("$bin" token)"
+	note "404 Not Found — the token reaches exactly one repo, the origin's"
+fi
+
+step "10. the idle kill"
+run "$bin" status "$pid"
+t=$("$bin" token)
+note "the live token, held in this shell and masked — a shipped copy:"
+printf '    %s\n' "$(masked "$t")"
+note "sleep 75 — no Fetch for longer than the one-minute idle window:"
+sleep 75
+run "$bin" status "$pid"
+note "Token: none, Session still running — the Service idle-killed the token:"
+note "revoked at GitHub, not just dropped from memory"
+git -C "$demo_repo" remote set-url origin "https://x-access-token:${t}@github.com/${slug}.git"
+printf '\n$ git push origin HEAD:refs/heads/%s   (carrying the held token %s…%s in the URL)\n' \
+	"$demo_branch" "${t:0:8}" "${t: -4}"
+if env GIT_TERMINAL_PROMPT=0 git -C "$demo_repo" -c credential.helper= \
+	push origin "HEAD:refs/heads/$demo_branch" 2>&1; then
+	note "unexpected: the held token still worked — the idle window has not"
+	note "passed; wait a minute and rerun"
+else
+	note "401 — the shipped copy is dead: the idle kill revoked it at GitHub"
+fi
+git -C "$demo_repo" remote set-url origin "$https_url"
+note "the recovery needs no operator: the helper-wired push Fetches fresh"
+if run env GIT_TERMINAL_PROMPT=0 git -C "$demo_repo" push origin "HEAD:refs/heads/$demo_branch"; then
+	run "$bin" status "$pid"
+	note "Token: live, Mints: 2 — the idle kill's next Fetch minted a fresh one"
+	run git -C "$demo_repo" push origin --delete "$demo_branch"
+fi
+
+step "11. session-stop — revoke, kill, clean"
+note "the Service's own revoke: the STOP reply landing means the token is dead"
+note "at GitHub, then the Service dies and the Session dir goes with it"
+run "$bin" session-stop "$pid"
+ls -l "$sessdir" 2>&1 || true
+run "$bin" status "$pid"
+note "no Session, no Grant, no token — the launch ends cleaner than it started"
 
 step "done"
 note "any live Session was stopped; the throwaway repo is removed"
