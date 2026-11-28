@@ -115,7 +115,20 @@ func TestCredentialThroughGitFill(t *testing.T) {
 	cmd := exec.Command("git", "credential", "fill")
 	cmd.Dir = t.TempDir() // anywhere: the helper never looks at the repo
 	cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\n")
-	cmd.Env = append(os.Environ(),
+	// Hermetic: a URL-scoped helper in the host's global gitconfig (gh's
+	// for github.com) answers the fill before the env-wired helper under
+	// test. Neutralize the file configs and strip ambient GIT_* wiring,
+	// so only this test's helper can answer.
+	env := make([]string, 0, len(os.Environ())+6)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GIT_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = append(env,
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_CONFIG_COUNT=1",
 		"GIT_CONFIG_KEY_0=credential.helper",
 		"GIT_CONFIG_VALUE_0=!"+exe+" _credential",
