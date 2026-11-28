@@ -159,6 +159,16 @@ func newRoot() *cobra.Command {
 			return finish(serviceCommand(args[0], args[1], cmd.ErrOrStderr()))
 		},
 	})
+	root.AddCommand(&cobra.Command{
+		Use:   "_credential <get|store|erase>",
+		Short: "git's credential helper, wired through the Launcher's env config",
+		// internal, absent from the usage text
+		Hidden: true,
+		Args:   usageArgs(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return finish(credentialHelper(args[0], cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()))
+		},
+	})
 	return root
 }
 

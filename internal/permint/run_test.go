@@ -126,6 +126,8 @@ func TestUsageErrorsExit2(t *testing.T) {
 		{"token", "extra"},
 		{"_service", "1"},
 		{"_service", "1", "2", "3"},
+		{"_credential"},
+		{"_credential", "get", "extra"},
 	}
 	for _, args := range cases {
 		name := strings.Join(args, " ")
@@ -145,9 +147,11 @@ func TestUsageErrorsExit2(t *testing.T) {
 }
 
 func TestServiceHiddenFromUsage(t *testing.T) {
-	usage := newRoot().UsageString()
-	if strings.Contains(usage, "_service") {
-		t.Errorf("usage text leaks _service:\n%s", usage)
+	for _, hidden := range []string{"_service", "_credential"} {
+		usage := newRoot().UsageString()
+		if strings.Contains(usage, hidden) {
+			t.Errorf("usage text leaks %s:\n%s", hidden, usage)
+		}
 	}
 }
 
