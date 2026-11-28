@@ -35,8 +35,8 @@ _Avoid_: token, secret, credential
 
 **Session**:
 One agent launch, keyed by pid. Owns the `sessions/<pid>/` directory:
-token file, expiry, refresher state. The sandbox reads only this
-Session's Grant, expiry, and refresher pid, never another Session's.
+v1 keeps the token file, expiry, and refresher state there; v2 keeps
+the socket, Service pid, log, and mint counter — never a token.
 _Avoid_: run, login
 
 **Repo scope**:
@@ -46,8 +46,9 @@ inside the same installation.
 _Avoid_: narrowing, restriction, filtering
 
 **Session token**:
-The short-lived installation token in `sessions/<pid>/<host>.token`,
-narrowed to the Repo scope. The only secret the sandbox ever reads.
+The short-lived installation token, narrowed to the Repo scope. In v1
+the file the sandbox reads; in v2 held only by the Service, it crosses
+to the sandbox on a Fetch.
 _Avoid_: PAT, credential
 
 **Expiry**:
@@ -56,8 +57,8 @@ left. The Refresher wakes 600s before it.
 _Avoid_: TTL, deadline
 
 **Refresher**:
-The detached child process that re-mints before expiry. It exits when
-the session directory disappears.
+The detached child process that re-mints before expiry in v1.
+Absorbed by the Service in v2.
 _Avoid_: daemon, watcher, renewer
 
 **Cache**:
@@ -75,10 +76,30 @@ _Avoid_: wrapper, runner
 What a Launcher implements so a sandboxed agent can use its Grant:
 export `PERMINT_GRANT`, keep it visible past the sandbox's environment
 filtering, and grant the sandbox read on the Grant, the expiry, and
-the refresher pid. nono is the reference example.
+the refresher pid — connect on the Grant socket alone in v2. nono is
+the reference example.
 _Avoid_: integration, wiring
 
 **Grant**:
 The one absolute path that `session-start` prints. The Launcher hands
-it to the agent in `PERMINT_GRANT`; the sandbox gets read on it.
+it to the agent in `PERMINT_GRANT`: the Session token file in v1, the
+Service socket in v2.
 _Avoid_: permission, access
+
+### v2 — the Service (accepted design, not yet shipped)
+
+**Service**:
+The per-Session host process that owns the socket, the Minting
+secret, and the live Session token. Born at session-start, dead at
+session-stop.
+_Avoid_: daemon, server, broker
+
+**Fetch**:
+The CLI asking the Service for the current Session token — the
+`token` command or git's credential helper.
+_Avoid_: get, request, mint
+
+**Idle-kill**:
+Revoking the live Session token a set time after its last Fetch; the
+next Fetch Mints a fresh one.
+_Avoid_: expiry, timeout, TTL
