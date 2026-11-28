@@ -124,8 +124,6 @@ func TestUsageErrorsExit2(t *testing.T) {
 		{"status", "1", "2"},
 		{"ai-usage", "1", "2"},
 		{"token", "extra"},
-		{"_refresher", "1", "2"},
-		{"_refresher", "1", "2", "3", "4"},
 		{"_service", "1"},
 		{"_service", "1", "2", "3"},
 	}
@@ -146,17 +144,12 @@ func TestUsageErrorsExit2(t *testing.T) {
 	}
 }
 
-func TestRefresherHiddenFromUsage(t *testing.T) {
+func TestServiceHiddenFromUsage(t *testing.T) {
 	usage := newRoot().UsageString()
-	for _, hidden := range []string{"_refresher", "_service"} {
-		if strings.Contains(usage, hidden) {
-			t.Errorf("usage text leaks %s:\n%s", hidden, usage)
-		}
+	if strings.Contains(usage, "_service") {
+		t.Errorf("usage text leaks _service:\n%s", usage)
 	}
 }
-
-// spill: _refresher is the real wake loop since slice 04 — its shape
-// test moved to refresher_test.go, where the sleep seam keeps it instant.
 
 // mintBody is the fake GitHub's mint response for expiry.
 func mintBody(exp time.Time) string {

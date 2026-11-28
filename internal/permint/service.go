@@ -34,6 +34,26 @@ func grantSocket(pid string) string {
 	return filepath.Join(sessionDir(pid), grantSockFile)
 }
 
+// Time seams: the monitor reads the clock and sleeps through these
+// package vars so tests jump the clock instead of waiting.
+var (
+	now   = time.Now
+	sleep = time.Sleep
+)
+
+const (
+	// remintMargin is how long before Expiry the monitor re-Mints — the
+	// v1 Refresher's 600s lead, carried over.
+	remintMargin = 600 * time.Second
+	// wakeFloor keeps a deadline already due waking on the next wake
+	// instead of spinning.
+	wakeFloor = time.Second
+	// idleKillDefault and mintCapDefault hold when the launch environment
+	// sets nothing, or garbage.
+	idleKillDefault = 15 * time.Minute
+	mintCapDefault  = 50
+)
+
 // service is the Service state: the repo it re-derives Host and Repo
 // scope from at Fetch time, the log its mint failures go to, its own
 // listener, and the one live Session token, held only in memory.
@@ -44,20 +64,38 @@ type service struct {
 	mu     sync.Mutex
 	host   string    // the Mint's own Host — the revoke must follow the token, not a remote that changed later
 	token  string    // empty until the first Fetch Mints
-	expiry time.Time // the Mint's Expiry — status's countdown source until 04 swaps in the idle-kill clock
+	expiry time.Time // the live token's Expiry — the monitor re-Mints remintMargin before it
 	mints  int       // this Service's Mint count — status reports it
+	// the lifecycle: every Fetch resets lastFetch, the monitor revokes
+	// at lastFetch+idleKill and re-Mints at expiry−remintMargin
+	idleKill     time.Duration
+	mintCap      int
+	lastFetch    time.Time
+	remintFailed bool // a failed or refused re-Mint waits for the next Fetch's fresh Mint
+	wake         chan struct{}
 }
 
 // fetch answers a Fetch: the live token when the Service holds one;
 // otherwise one Mint through the Forge — Host and Repo scope re-derived
-// from the repo, so a remote that changed mid-session is honoured, as
-// the Refresher's wake did. The mutex makes a concurrent second Fetch
-// wait and reuse the same Mint: Mint exactly once per Service.
+// from the repo, so a remote that changed mid-session is honoured. The
+// mutex makes a concurrent second Fetch wait and reuse the same Mint.
+// Every Fetch resets the idle clock — the live-token fast path
+// included; STATUS and STOP never do.
 func (s *service) fetch() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.lastFetch = now()
+	select { // ping the monitor: a Fetch set a new idle deadline
+	case s.wake <- struct{}{}:
+	default:
+	}
 	if s.token != "" {
 		return s.token, nil
+	}
+	// the cap bounds every Mint; a Fetch a live token already
+	// satisfies never reaches it
+	if s.mints >= s.mintCap {
+		return "", fmt.Errorf("mint cap %d reached — no more Mints this Session", s.mintCap)
 	}
 	host, slug, err := hostAndSlugFromRepo(s.repo)
 	if err != nil {
@@ -69,13 +107,15 @@ func (s *service) fetch() (string, error) {
 	}
 	s.host, s.token, s.expiry = host, token, expiry
 	s.mints++
+	s.remintFailed = false // the fresh Mint schedules a fresh re-Mint
 	return s.token, nil
 }
 
 // status answers STATUS: the Host as minted ("-" before the first
 // Mint), this pid at reply time, live 1/0, the Mint count, and seconds
-// to Expiry ("-" with no live token). The mutex makes a status racing
-// a Mint wait and report the post-Mint truth. Never the token value.
+// to the idle-kill ("-" with no live token). The mutex makes a status
+// racing a Mint wait and report the post-Mint truth. Never the token
+// value.
 func (s *service) status() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -86,9 +126,9 @@ func (s *service) status() string {
 	live, left := "0", "-"
 	if s.token != "" {
 		live = "1"
-		remaining := s.expiry.Unix() - time.Now().Unix()
+		remaining := s.lastFetch.Add(s.idleKill).Unix() - now().Unix()
 		if remaining < 0 {
-			remaining = 0 // expired reads zero, as the minute floor does on stdout
+			remaining = 0 // past the deadline reads zero, as the minute floor does on stdout
 		}
 		left = strconv.FormatInt(remaining, 10)
 	}
@@ -108,6 +148,95 @@ func (s *service) revokeIfLive() error {
 	err := mintForge.Revoke(context.Background(), s.host, s.token)
 	s.host, s.token = "", ""
 	return err
+}
+
+// remint replaces the live token before its Expiry — the v1 Refresher's
+// job, absorbed into the monitor. The cap bounds it like a Fetch; a
+// refusal or a failed Mint keeps the old token serving, logs the one
+// line, and is not retried: the next Fetch after the idle-kill mints
+// fresh. A re-Mint never resets the idle clock — only a Fetch does.
+func (s *service) remint() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.token == "" {
+		return // a racing STOP already revoked: mint nothing into a dying Service
+	}
+	if s.mints >= s.mintCap {
+		s.remintFailed = true
+		fmt.Fprintf(s.log, "token: mint cap %d reached — re-Mint refused, the old token keeps serving\n", s.mintCap)
+		return
+	}
+	host, slug, err := hostAndSlugFromRepo(s.repo)
+	if err != nil {
+		s.remintFailed = true
+		fmt.Fprintf(s.log, "token: re-mint failed — %s\n", err)
+		return
+	}
+	token, expiry, err := mintForge.Mint(context.Background(), host, slug)
+	if err != nil {
+		s.remintFailed = true
+		fmt.Fprintf(s.log, "token: re-mint failed — %s\n", err)
+		return
+	}
+	s.host, s.token, s.expiry = host, token, expiry
+	s.mints++
+	s.remintFailed = false
+}
+
+// monitor owns the live token's clock: it wakes at the earlier of the
+// idle deadline and the re-Mint deadline and runs that one action;
+// once the idle-kill has fired there is no deadline, and it parks
+// until the next Fetch pings. A Fetch mid-sleep moves the idle
+// deadline, so the action re-checks both deadlines after the wake and
+// falls through otherwise. The now/sleep seams keep tests off the real
+// clock; with sleep jumping the clock forward, every iteration moves
+// it — the monitor never spins.
+func (s *service) monitor() {
+	for {
+		s.mu.Lock()
+		if s.token == "" {
+			s.mu.Unlock()
+			<-s.wake // no deadline without a live token
+			continue
+		}
+		idle, at := true, s.lastFetch.Add(s.idleKill)
+		if !s.remintFailed {
+			if remintAt := s.expiry.Add(-remintMargin); remintAt.Before(at) {
+				idle, at = false, remintAt
+			}
+		}
+		delay := at.Sub(now())
+		if delay < wakeFloor {
+			delay = wakeFloor
+		}
+		s.mu.Unlock()
+		sleep(delay)
+		s.mu.Lock()
+		idleDue := s.token != "" && !s.lastFetch.Add(s.idleKill).After(now())
+		remintDue := s.token != "" && !s.remintFailed && !s.expiry.Add(-remintMargin).After(now())
+		s.mu.Unlock()
+		// the earlier deadline was the one slept for; the re-check keeps
+		// a Fetch that moved the idle deadline from firing it early, and
+		// revokeIfIdle re-verifies under its own lock
+		if idle && idleDue {
+			s.revokeIfIdle()
+		} else if !idle && remintDue {
+			s.remint()
+		}
+	}
+}
+
+// revokeIfIdle is the monitor's idle-kill fire: it re-verifies the
+// deadline under the revoke's own lock, so a Fetch that reset the clock
+// between the monitor's wake and the fire never revokes a fresh token.
+func (s *service) revokeIfIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.token == "" || now().Before(s.lastFetch.Add(s.idleKill)) {
+		return
+	}
+	_ = mintForge.Revoke(context.Background(), s.host, s.token)
+	s.host, s.token = "", ""
 }
 
 // handle answers one connection: one verb line in, one reply line out.
@@ -181,10 +310,20 @@ func serveSocket(sock, repo string, log io.Writer) error {
 	if u, ok := ln.(*net.UnixListener); ok {
 		u.SetUnlinkOnClose(false)
 	}
-	s := &service{repo: repo, log: log, ln: ln}
+	// the lifecycle knobs come from the Service's own environment,
+	// read once at startup; garbage logs one line and takes the default
+	s := &service{
+		repo:     repo,
+		log:      log,
+		ln:       ln,
+		wake:     make(chan struct{}, 1),
+		idleKill: loadIdleKill(log),
+		mintCap:  loadMintCap(log),
+	}
+	go s.monitor()
 	// the SIGTERM funnel: every clean death of the Service runs the
 	// same revoke-and-die as STOP — session-stop's fallback kill, the
-	// restart guard, the idle kill to come. A SIGKILL can revoke
+	// restart guard, the idle kill. A SIGKILL can revoke
 	// nothing, as in any process death.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM)
@@ -345,6 +484,45 @@ func sendStop(grant string) error {
 	}
 }
 
+// loadIdleKill reads PERMINT_IDLE_KILL — idle minutes, default 15. An
+// unparsable or non-positive value logs one line and falls back to the
+// default; an empty value reads as unset, as everywhere here.
+func loadIdleKill(log io.Writer) time.Duration {
+	if v := os.Getenv("PERMINT_IDLE_KILL"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Minute
+		}
+		fmt.Fprintf(log, "token: PERMINT_IDLE_KILL=%q is not minutes — using the default 15\n", v)
+	}
+	return idleKillDefault
+}
+
+// loadMintCap reads PERMINT_MINT_CAP — default 50. An unparsable or
+// non-positive value logs one line and falls back to the default.
+func loadMintCap(log io.Writer) int {
+	if v := os.Getenv("PERMINT_MINT_CAP"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+		fmt.Fprintf(log, "token: PERMINT_MINT_CAP=%q is not a count — using the default %d\n", v, mintCapDefault)
+	}
+	return mintCapDefault
+}
+
+// pidAlive is the signal-0 probe: only a live pid answers nil.
+func pidAlive(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
+}
+
+// readPid reads one plain-integer pid from a pid file.
+func readPid(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(string(data)))
+}
+
 // servicePid reads the Service's recorded pid: ok when it names a live
 // process this process may signal.
 func servicePid(pid string) (child int, ok bool) {
@@ -371,8 +549,8 @@ func pidGone(pid int) bool {
 	return false
 }
 
-// serviceStart spawns the Service as a detached child, refresherStart's
-// shape: a live Service from an earlier session-start on the same pid
+// serviceStart spawns the Service as a detached child: a live Service
+// from an earlier session-start on the same pid
 // is killed first — the v1 restart guard — then the child runs on its
 // own session (Setsid), stdin from the null device, stdout and stderr
 // appended to the service log; its pid lands in the pid file at 0600,

@@ -300,10 +300,12 @@ func TestStatusLiveSession(t *testing.T) {
 	if strings.Contains(stdout, "lgh-token") {
 		t.Errorf("status stdout = %q, must never contain the token value", stdout)
 	}
-	// the minutes come from the Mint's Expiry; it aged a moment since the mint
+	// the minutes count to the idle-kill since 04 — the default 15m,
+	// aged a moment since the mint; the Mint's own hour no longer shows
+	// spill: 04 swapped the countdown source to the idle-kill clock
 	_, minutes, _ := strings.Cut(strings.TrimSuffix(stdout, "\n"), "Time left: ")
-	if got, err := strconv.Atoi(strings.TrimSuffix(minutes, "m")); err != nil || got < 58 || got > 60 {
-		t.Errorf("Time left = %q, want about an hour in minutes", minutes)
+	if got, err := strconv.Atoi(strings.TrimSuffix(minutes, "m")); err != nil || got < 14 || got > 15 {
+		t.Errorf("Time left = %q, want about the 15m idle window in minutes", minutes)
 	}
 
 	// the same report reaches the host-side paths: the pid arg and the
@@ -317,8 +319,11 @@ func TestStatusLiveSession(t *testing.T) {
 	}
 }
 
-// The countdown is time-to-Expiry until 04 lands the lifecycle policy:
-// a Mint whose Expiry already passed still reads live at 0m.
+// An already-expired Mint still reads live — the idle clock decides
+// now, not the Expiry — and keeps counting the idle window: with the
+// cap pinning Mints at one, the monitor's re-Mint is refused and the
+// expired token stays the served one.
+// spill: 04 swapped the countdown source to the idle-kill clock
 func TestStatusExpired(t *testing.T) {
 	srv, _ := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(-time.Minute)))
 	setForgeBase(t, srv.URL)
@@ -326,6 +331,7 @@ func TestStatusExpired(t *testing.T) {
 	fakeBW(t, mintItem(t))
 	t.Setenv("BW_SESSION", fakeSessionKey)
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("PERMINT_MINT_CAP", "1")
 	if err := os.MkdirAll(sessionDir("4242"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -338,9 +344,13 @@ func TestStatusExpired(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("status = exit %d, stderr %q; want a clean report", code, stderr)
 	}
-	want := fmt.Sprintf("Host: github.com\nService PID: %d\nToken: live\nMints: 1\nTime left: 0m\n", os.Getpid())
-	if stdout != want {
+	want := fmt.Sprintf("Host: github.com\nService PID: %d\nToken: live\nMints: 1\nTime left: ", os.Getpid())
+	if !strings.HasPrefix(stdout, want) {
 		t.Errorf("status stdout = %q, want %q", stdout, want)
+	}
+	_, minutes, _ := strings.Cut(strings.TrimSuffix(stdout, "\n"), "Time left: ")
+	if got, err := strconv.Atoi(strings.TrimSuffix(minutes, "m")); err != nil || got < 14 || got > 15 {
+		t.Errorf("Time left = %q, want about the 15m idle window, not the expired Expiry", minutes)
 	}
 }
 

@@ -131,9 +131,10 @@ func TestStatusGrantEnv(t *testing.T) {
 }
 
 // assertStatusGrantEnv checks one status call over the granted socket:
-// exit 0, clean stderr, and the five v2 lines with the countdown from
-// the Mint's Expiry — about an hour, floored to whole minutes. The
-// token value must never appear: the reply cannot carry one.
+// exit 0, clean stderr, and the five v2 lines with the countdown to the
+// idle-kill — the default 15m, floored to whole minutes — since 04.
+// The token value must never appear: the reply cannot carry one.
+// spill: 04 swapped the countdown source to the idle-kill clock
 func assertStatusGrantEnv(t *testing.T, args []string) {
 	t.Helper()
 	code, stdout, stderr := runCLI(t, args...)
@@ -145,8 +146,8 @@ func assertStatusGrantEnv(t *testing.T, args []string) {
 		t.Errorf("%v: stdout = %q, want prefix %q", args, stdout, want)
 	}
 	_, minutes, _ := strings.Cut(strings.TrimSuffix(stdout, "\n"), "Time left: ")
-	if got, err := strconv.Atoi(strings.TrimSuffix(minutes, "m")); err != nil || got < 58 || got > 60 {
-		t.Errorf("%v: Time left = %q, want about an hour in minutes", args, minutes)
+	if got, err := strconv.Atoi(strings.TrimSuffix(minutes, "m")); err != nil || got < 14 || got > 15 {
+		t.Errorf("%v: Time left = %q, want about the 15m idle window in minutes", args, minutes)
 	}
 	if strings.Contains(stdout, "lgh-token") {
 		t.Errorf("%v: stdout = %q, must never contain the token value", args, stdout)

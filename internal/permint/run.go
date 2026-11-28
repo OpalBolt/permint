@@ -110,8 +110,6 @@ func newRoot() *cobra.Command {
 			return finish(sessionStart(args[0], args[1], cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	})
-	// spill: Short named the Refresher; this slice moves the stop to
-	// the Service and deletes the Refresher from its path
 	root.AddCommand(&cobra.Command{
 		Use:   "session-stop <pid>",
 		Short: "stop the Session: revoke the token, kill the Service, clean up",
@@ -144,16 +142,6 @@ func newRoot() *cobra.Command {
 			return finish(aiUsage(pid, cmd.OutOrStdout(), cmd.ErrOrStderr()))
 		},
 	})
-	loop := &cobra.Command{
-		Use:    "_refresher <pid> <repo-dir> <expiry>",
-		Short:  "the detached re-mint loop, spawned by session-start",
-		Hidden: true, // internal, absent from the usage text
-		Args:   usageArgs(cobra.ExactArgs(3)),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return finish(refresher(args[0], args[1], args[2], cmd.ErrOrStderr()))
-		},
-	}
-	root.AddCommand(loop)
 	root.AddCommand(&cobra.Command{
 		Use:   "token",
 		Short: "Fetch the Session token from the Grant in PERMINT_GRANT",
@@ -188,9 +176,9 @@ func isPid(pid string) bool {
 	return true
 }
 
-// mintVault is the one Vault per process: session-start mints once and
-// the Refresher is its own process. mintForge is the Forge it mints
-// through; tests swap baseURL for an httptest server.
+// mintVault is the one Vault per process: the Service's Fetch mints
+// once per Session. mintForge is the Forge it mints through; tests
+// swap baseURL for an httptest server.
 var (
 	mintVault Vault
 	mintForge = &githubForge{vault: &mintVault}
