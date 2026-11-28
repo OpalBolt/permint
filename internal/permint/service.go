@@ -235,8 +235,12 @@ func (s *service) revokeIfIdle() {
 	if s.token == "" || now().Before(s.lastFetch.Add(s.idleKill)) {
 		return
 	}
-	_ = mintForge.Revoke(context.Background(), s.host, s.token)
+	err := mintForge.Revoke(context.Background(), s.host, s.token)
 	s.host, s.token = "", ""
+	if err != nil {
+		// the token may still be live at the forge, bounded by its Expiry
+		fmt.Fprintf(s.log, "token: idle kill — revoke failed, the token may still be live until its Expiry — %s\n", err)
+	}
 }
 
 // handle answers one connection: one verb line in, one reply line out.

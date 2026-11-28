@@ -557,6 +557,46 @@ func TestServiceIdleKillThenFreshMint(t *testing.T) {
 	}
 }
 
+// An idle-kill revoke that fails is not silent: the monitor fires the
+// idle-kill, the forge 500s the DELETE, one loud line lands in the log
+// — the token may still be live at the forge, bounded by its Expiry —
+// and the token still leaves memory: STATUS reads no live token.
+func TestServiceIdleKillRevokeFailureLogs(t *testing.T) {
+	srv := seqServer(t, func(n int) (int, string) {
+		if n == 1 { // the Mint succeeds; the idle-kill revoke it triggers fails
+			return http.StatusCreated, mintSeqBody(1, time.Hour)
+		}
+		return http.StatusInternalServerError, `{"message":"nope"}`
+	})
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	t.Setenv("PERMINT_IDLE_KILL", "1")
+	step := stepClock(t)
+	sock, log := serveTemp(t, repo)
+
+	if token, err := fetchToken(sock); err != nil || token != "lgh-token-1" {
+		t.Fatalf("fetch = %q, %v; want the mint", token, err)
+	}
+	step() // the idle deadline: the monitor fires the idle-kill, the revoke 500s
+	var logged, dead bool
+	var rep statusReport
+	var statusErr error
+	waitFor(2*time.Second, func() bool {
+		logged = strings.Count(log.String(), "token: idle kill — revoke failed") == 1
+		rep, statusErr = sendStatus(sock)
+		dead = statusErr == nil && !rep.live && rep.left == -1
+		return logged && dead
+	})
+	if !logged {
+		t.Errorf("service log = %q, want exactly one idle-kill revoke-failed line", log.String())
+	}
+	if !dead {
+		t.Errorf("status after the failed revoke = %+v, %v; want live 0, left -", rep, statusErr)
+	}
+}
+
 // Continuous Fetching past Expiry always sees a working token: the
 // monitor wakes at Expiry−600s and re-Mints under the mutex — a second
 // Mint, a new live token the very next Fetch gets — and the re-Mint
@@ -604,6 +644,58 @@ func TestServiceFetchAcrossExpiryRemints(t *testing.T) {
 	}
 }
 
+// A failed re-Mint is loud once and latches: the monitor's wake at
+// Expiry−600s Mints, the forge 500s, one line lands in the log and the
+// old token keeps serving the next Fetch; stepping onto the idle
+// deadline adds no second line — the latch holds, no retry — and the
+// idle-kill then revokes the still-live old token.
+func TestServiceRemintFailureLatches(t *testing.T) {
+	srv := seqServer(t, func(n int) (int, string) {
+		if n == 2 { // the re-Mint's forge call is the one that fails
+			return http.StatusInternalServerError, `{"message":"nope"}`
+		}
+		// the fake clock mints the Expiry: 700s out, so the re-Mint
+		// deadline (−600s) sits 100s ahead of every Mint
+		return http.StatusCreated, fmt.Sprintf(`{"token":"lgh-token-%d","expires_at":%q}`,
+			n, now().Add(700*time.Second).Format(time.RFC3339))
+	})
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	t.Setenv("PERMINT_IDLE_KILL", "60") // the idle deadline stays far away
+	step := stepClock(t)
+	sock, log := serveTemp(t, repo)
+
+	if token, err := fetchToken(sock); err != nil || token != "lgh-token-1" {
+		t.Fatalf("first fetch = %q, %v; want the first mint", token, err)
+	}
+	step() // the monitor's wake at Expiry−600s: the Mint 500s, one line, the latch closes
+	waitFor(2*time.Second, func() bool {
+		return strings.Count(log.String(), "token: re-mint failed — ") == 1
+	})
+	if n := strings.Count(log.String(), "token: re-mint failed — "); n != 1 {
+		t.Errorf("log holds %d re-mint-failed lines, want exactly one:\n%s", n, log.String())
+	}
+	if token, err := fetchToken(sock); err != nil || token != "lgh-token-1" {
+		t.Errorf("fetch after the failed re-Mint = %q, %v; want the old token still serving", token, err)
+	}
+	step() // the pre-fetch idle sleep, landing on the deadline it was scheduled for
+	step() // the rescheduled sleep onto the idle deadline: no retry, the latch holds
+	if n := strings.Count(log.String(), "token: re-mint failed — "); n != 1 {
+		t.Errorf("log holds %d re-mint-failed lines after the idle steps, want still one:\n%s", n, log.String())
+	}
+	var rep statusReport
+	var err error
+	waitFor(2*time.Second, func() bool {
+		rep, err = sendStatus(sock)
+		return err == nil && !rep.live
+	})
+	if err != nil || rep.live || rep.mints != 1 {
+		t.Errorf("status after the idle steps = %+v, %v; want the idle-kill done on the one Mint, no retry", rep, err)
+	}
+}
+
 // The mint cap: PERMINT_MINT_CAP=1 — the first Fetch Mints, a Fetch the
 // live token satisfies still works at the cap, the monitor's own
 // re-Mint is refused with one log line and keeps serving the old token,
@@ -639,10 +731,11 @@ func TestServiceMintCap(t *testing.T) {
 	if n := strings.Count(log.String(), "re-Mint refused"); n != 1 {
 		t.Errorf("log holds %d re-Mint-refused lines, want exactly one:\n%s", n, log.String())
 	}
-	// the fetch above reset the idle clock, so the monitor reschedules
-	// once before its wake lands on the deadline
-	step() // the rescheduled idle sleep, from the fetch's fresh deadline
-	step() // the idle-kill wake: the token dies, and the cap is all that is left
+	// sleep is not interruptible: the pre-fetch idle sleep lands on the
+	// deadline it was scheduled for, and the monitor's re-check then
+	// reschedules once onto the fetch-reset deadline
+	step() // the pre-fetch idle sleep, landing on its scheduled deadline
+	step() // the rescheduled sleep onto the fetch-reset deadline: the token dies, and the cap is all that is left
 	var gone bool
 	waitFor(2*time.Second, func() bool {
 		rep, err := sendStatus(sock)
