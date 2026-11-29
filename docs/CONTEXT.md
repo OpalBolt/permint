@@ -29,9 +29,15 @@ _Avoid_: generate, issue, create
 
 **Minting secret**:
 The GitHub App credentials: private key, App ID, Installation ID. Read
-from Bitwarden, cached per Host for the day, never granted to the
-sandbox.
+from Bitwarden, cached per Host for the Cache window, never granted to
+the sandbox.
 _Avoid_: token, secret, credential
+
+**Unlock key**:
+The `bw unlock --raw` output: it decrypts the whole Bitwarden vault,
+not just the Minting secret. Held in memory only for one pull, by
+short-lived commands; never written, never held by a Service.
+_Avoid_: session key, vault key
 
 **Session**:
 One agent launch, keyed by pid. Owns the `sessions/<pid>/` directory:
@@ -40,9 +46,9 @@ token.
 _Avoid_: run, login
 
 **Service**:
-The per-Session host process that owns the socket, the Minting
-secret, and the live Session token. Born at session-start, dead at
-session-stop.
+The per-Session host process that owns the socket and the live
+Session token. Reads the Cache per Mint and never holds the Unlock
+key. Born at session-start, dead at session-stop.
 _Avoid_: daemon, server, broker
 
 **Repo scope**:
@@ -73,8 +79,26 @@ _Avoid_: expiry, timeout, TTL
 
 **Cache**:
 The per-Host copy of the Minting secret under `secrets/`. The secret
-file marks it warm. A partial write heals on the next mint.
+file marks it warm. A partial write heals on the next mint. Removed
+when its Cache window ends, or on Forget.
 _Avoid_: vault, store
+
+**Cache window**:
+The fixed max life of a Cache copy, from its write to its removal.
+12h by default; `PERMINT_CACHE_WINDOW`, in minutes, overrides. A fresh
+pull opens a fresh window.
+_Avoid_: TTL, timeout, day
+
+**Forget**:
+The `forget` command: stop every live Session and remove every Cache.
+The Gate stays open; the next Mint pulls fresh from Bitwarden.
+_Avoid_: logout, purge, clear
+
+**Login**:
+The `login` command: the gated pre-warm of the Cache from a repo
+dir. Holds the Unlock key only for the pull; the key dies with the
+process.
+_Avoid_: unlock, auth
 
 **Launcher**:
 The program that starts an agent under a sandbox and stops the Session
