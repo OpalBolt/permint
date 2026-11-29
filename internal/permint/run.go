@@ -126,6 +126,19 @@ func newRoot() *cobra.Command {
 			return finish(forgetCommand(cmd.ErrOrStderr()))
 		},
 	})
+
+	root.AddCommand(&cobra.Command{
+		Use:   "login [<repo-dir>]",
+		Short: "pre-warm the Cache for the Host of an enrolled repo",
+		Args:  usageArgs(cobra.MaximumNArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			dir := "."
+			if len(args) > 0 {
+				dir = args[0]
+			}
+			return finish(loginCommand(dir, cmd.ErrOrStderr()))
+		},
+	})
 	root.AddCommand(&cobra.Command{
 		Use:   "status [<pid>]",
 		Short: "report the newest Session or one pid's, never a token value",
@@ -371,6 +384,38 @@ func forgetCommand(stderr io.Writer) int {
 	}
 	if err := os.RemoveAll(filepath.Join(root, "secrets")); err != nil {
 		fmt.Fprintf(stderr, "token: forget — %v\n", err)
+	}
+	return 0
+}
+
+// loginCommand pre-warms the Cache for the Host of an enrolled repo —
+// the pull is LoadSecret itself, the same path the session-start
+// pre-warm reuses — so the next launch's first mint needs no bw. The
+// process exits right after, so a TTY unlock key dies with it. A closed
+// Gate answers one line and exits 0, the family's contract; a repo
+// that cannot yield a Host is a real failure, one line, exit 1.
+func loginCommand(repo string, stderr io.Writer) int {
+	info := filepath.Join(repo, ".scratch", "projectinfo.md")
+	data, err := os.ReadFile(info)
+	if err != nil {
+		fmt.Fprintf(stderr, "token: login — no token source line — no %s\n", info)
+		return 0
+	}
+	if value := tokenSource(data); value != "permint" {
+		if value == "" {
+			value = "missing"
+		}
+		fmt.Fprintf(stderr, "token: login — token source '%s' mints nothing\n", value)
+		return 0
+	}
+	host, _, err := hostAndSlugFromRepo(repo)
+	if err != nil {
+		fmt.Fprintf(stderr, "token: login — %s\n", err)
+		return 1
+	}
+	if _, err := (&mintVault).LoadSecret(host); err != nil {
+		fmt.Fprintf(stderr, "token: login — %s\n", err)
+		return 1
 	}
 	return 0
 }

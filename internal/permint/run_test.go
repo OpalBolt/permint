@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -550,6 +551,125 @@ func TestAIUsageGuide(t *testing.T) {
 				}
 				assertAIUsageGuide(t, stdout, tc.want, tc.ban)
 			}
+		})
+	}
+}
+
+// resetVault gives login a fresh Vault: mintVault is shared across
+// the test binary, and a cached unlock key from another test would
+// skip bw unlock.
+func resetVault(t *testing.T) {
+	t.Helper()
+	old := mintVault
+	mintVault = Vault{}
+	t.Cleanup(func() { mintVault = old })
+}
+
+// login pre-warms the Cache for the Host of an enrolled repo — the
+// checkboxes, in the spec's order.
+
+func TestLoginWarmCacheTouchesNoBW(t *testing.T) {
+	callLog, rt := fakeBW(t, itemJSON)
+	writeCache(t, rt, "github.com")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	code, stdout, stderr := runCLI(t, "login", repo)
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("login = %d, stdout %q, stderr %q, want silent 0", code, stdout, stderr)
+	}
+	if calls := bwCalls(t, callLog); len(calls) != 0 {
+		t.Fatalf("bw calls = %v, want none", calls)
+	}
+}
+
+func TestLoginColdCachePullsAndExits(t *testing.T) {
+	t.Run("BW_SESSION unset runs unlock", func(t *testing.T) {
+		callLog, rt := fakeBW(t, itemJSON)
+		resetVault(t)
+		t.Setenv("BW_SESSION", "")
+		repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+		code, stdout, stderr := runCLI(t, "login", repo)
+		if code != 0 || stdout != "" || stderr != "" {
+			t.Fatalf("login = %d, stdout %q, stderr %q, want silent 0", code, stdout, stderr)
+		}
+		calls := bwCalls(t, callLog)
+		if want := []string{"unlock --raw", "get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
+			t.Fatalf("bw calls = %v, want %v", calls, want)
+		}
+		if _, err := os.Stat(cachePath(rt, "github.com.secret")); err != nil {
+			t.Errorf("secret not cached: %v", err)
+		}
+		if _, err := os.Stat(cachePath(rt, "github.com.params")); err != nil {
+			t.Errorf("params not cached: %v", err)
+		}
+	})
+	t.Run("BW_SESSION set runs get only", func(t *testing.T) {
+		callLog, _ := fakeBW(t, itemJSON)
+		t.Setenv("BW_SESSION", "env-session-key")
+		repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+		code, _, _ := runCLI(t, "login", repo)
+		if code != 0 {
+			t.Fatalf("login exit = %d", code)
+		}
+		calls := bwCalls(t, callLog)
+		if want := []string{"get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
+			t.Fatalf("bw calls = %v, want %v", calls, want)
+		}
+	})
+}
+
+func TestLoginExpiredCacheRefills(t *testing.T) {
+	callLog, rt := fakeBW(t, itemJSON)
+	resetVault(t)
+	t.Setenv("BW_SESSION", "")
+	writeCache(t, rt, "github.com")
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	shiftNow(t, 13*time.Hour)
+	code, stdout, stderr := runCLI(t, "login", repo)
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("login = %d, stdout %q, stderr %q, want silent 0", code, stdout, stderr)
+	}
+	calls := bwCalls(t, callLog)
+	if want := []string{"unlock --raw", "get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("bw calls = %v, want %v", calls, want)
+	}
+	if _, err := os.Stat(cachePath(rt, "github.com.secret")); err != nil {
+		t.Errorf("secret not refilled: %v", err)
+	}
+	if _, err := os.Stat(cachePath(rt, "github.com.params")); err != nil {
+		t.Errorf("params not refilled: %v", err)
+	}
+}
+
+func TestLoginClosedGate(t *testing.T) {
+	marker := bwSentinel(t)
+	cases := []struct{ name, source, origin, line string }{
+		{"none", "token source: none", "https://github.com/o/r.git", "token: login — token source 'none' mints nothing"},
+		{"no projectinfo", "", "https://github.com/o/r.git", "token: login — no token source line — no %INFO%"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fixtureRepo(t, tc.source, tc.origin)
+			code, stdout, stderr := runCLI(t, "login", repo)
+			line := strings.ReplaceAll(tc.line, "%INFO%", filepath.Join(repo, ".scratch", "projectinfo.md"))
+			assertOneLine(t, code, 0, stdout, stderr, line)
+			assertNoBW(t, marker)
+		})
+	}
+}
+
+func TestLoginBadRepo(t *testing.T) {
+	marker := bwSentinel(t)
+	cases := []struct{ name, source, origin, line string }{
+		{"no origin", "token source: permint", "", "token: login — no origin remote in %REPO%"},
+		{"other host", "token source: permint", "https://gitlab.com/o/r.git", "token: login — no forge for Host gitlab.com"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := fixtureRepo(t, tc.source, tc.origin)
+			code, stdout, stderr := runCLI(t, "login", repo)
+			line := strings.ReplaceAll(tc.line, "%REPO%", repo)
+			assertOneLine(t, code, 1, stdout, stderr, line)
+			assertNoBW(t, marker)
 		})
 	}
 }
