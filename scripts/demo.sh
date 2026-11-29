@@ -3,12 +3,14 @@
 #
 # A throwaway enrolled repo, a real Service, real Bitwarden and
 # api.github.com. The Check walks one Session end to end: session-start,
-# a git push with no token effort (the wired helper Fetches), the gh
-# composition, a call against a different repo that fails — the Repo
-# scope holds — and, one idle minute later, a push carrying the held
-# token that 401s while the Session still runs, and the recovery: the
-# next helper push Fetches fresh with no operator action. The error tour
-# comes first — permint's closed paths, nothing written. A failed mint
+# a git push with no token effort (the wired helper Fetches from the
+# pre-warmed Cache), the gh composition, a call against a different repo
+# that fails — the Repo scope holds — and, one minute later, the Cache
+# window ending while the live token still serves, the idle 401 on the
+# held token, the next helper push failing with the one-line fix, and
+# the recovery: permint login, then the same push minting fresh. The
+# error tour comes first — permint's closed paths, nothing written. A
+# failed mint
 # is not a failed demo: the one-line error the first Fetch prints is
 # exactly the behavior worth seeing.
 #
@@ -150,15 +152,18 @@ step "5. open Gate, gone runtime"
 run env -u XDG_RUNTIME_DIR "$bin" session-start "$pid" "$demo_repo"
 note "still a tokenless launch — a broken runtime dir is never a failed launch"
 
-step "6. session-start — the Service, on a one-minute idle window"
-note "PERMINT_IDLE_KILL=1 shrinks the idle window to one minute, so the"
-note "idle kill below stays inside a demo; the Service reads it at spawn:"
-run env PERMINT_IDLE_KILL=1 "$bin" session-start "$pid" "$demo_repo"
+step "6. session-start — the Service, on one-minute idle and Cache windows"
+note "PERMINT_IDLE_KILL=1 and PERMINT_CACHE_WINDOW=1 shrink both windows to"
+note "one minute, so the beats below stay inside a demo; the Service reads"
+note "them at spawn. session-start pre-warms the Cache first — the same pull"
+note "the Login uses, inside session-start's own short life — and spawns the"
+note "Service without BW_SESSION: it never holds the Unlock key:"
+run env PERMINT_IDLE_KILL=1 PERMINT_CACHE_WINDOW=1 "$bin" session-start "$pid" "$demo_repo"
 note "the printed Grant is the Service's socket. Inside the Session dir:"
 ls -l "$sessdir"
 note "grant.sock, service.pid, service.log — three files, none a token:"
 note "the token lives in the Service's memory, minted on the first Fetch"
-note "the secrets/ cache dir waits empty; the first Fetch warms it"
+note "the secrets/ cache dir already holds the pre-warmed Cache"
 
 step "7. the free push"
 note "the launch wiring, all environment: the Grant plus git's credential"
@@ -218,14 +223,19 @@ else
 	note "404 Not Found — the token reaches exactly one repo, the origin's"
 fi
 
-step "10. the idle kill"
+step "10. the idle kill and the Cache window"
 run "$bin" status "$pid"
 t=$("$bin" token)
 note "the live token, held in this shell and masked — a shipped copy:"
 printf '    %s\n' "$(masked "$t")"
-note "sleep 75 — no Fetch for longer than the one-minute idle window:"
+printf '    secrets dir: '
+ls "${XDG_RUNTIME_DIR:-/nonexistent}/permint/secrets" 2>/dev/null || true
+note "sleep 75 — no Fetch for longer than the one-minute idle and Cache windows:"
 sleep 75
 run "$bin" status "$pid"
+printf '    secrets dir: '
+ls "${XDG_RUNTIME_DIR:-/nonexistent}/permint/secrets" 2>/dev/null || true
+note "the Cache is gone — the window ended and the Service's monitor unlinked it"
 note "Token: none, Session still running — the Service idle-killed the token:"
 note "revoked at GitHub, not just dropped from memory"
 git -C "$demo_repo" remote set-url origin "https://x-access-token:${t}@github.com/${slug}.git"
@@ -239,10 +249,18 @@ else
 	note "401 — the shipped copy is dead: the idle kill revoked it at GitHub"
 fi
 git -C "$demo_repo" remote set-url origin "$https_url"
-note "the recovery needs no operator: the helper-wired push Fetches fresh"
+note "the next helper push has no Cache to mint from:"
+if run env GIT_TERMINAL_PROMPT=0 git -C "$demo_repo" push origin "HEAD:refs/heads/$demo_branch"; then
+	note "unexpected: the push succeeded — the Cache was not expired"
+else
+	note "the Fetch answered 'Bitwarden cache expired — run permint login':"
+	note "the fix is one command"
+fi
+run "$bin" login "$demo_repo"
+note "the Login pre-warmed the Cache, holding the Unlock key only for the pull"
 if run env GIT_TERMINAL_PROMPT=0 git -C "$demo_repo" push origin "HEAD:refs/heads/$demo_branch"; then
 	run "$bin" status "$pid"
-	note "Token: live, Mints: 2 — the idle kill's next Fetch minted a fresh one"
+	note "Token: live, Mints: 2 — the resumed push minted a fresh one"
 	run git -C "$demo_repo" push origin --delete "$demo_branch"
 fi
 

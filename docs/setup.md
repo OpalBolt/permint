@@ -19,7 +19,27 @@ Point the repo's origin remote at `github.com` and set `token source: permint` i
 ## What a mint needs
 
 - `XDG_RUNTIME_DIR` set and writable.
-- `bw` on PATH, with `BW_SESSION` set or `bw unlock` succeeding. The first fetch opens Bitwarden, so `BW_SESSION` rides the launch environment.
+- `bw` on PATH.
+
+Nothing else rides the launch environment. `session-start` pre-warms the Cache itself, pulling from Bitwarden inside its own short life; the spawned Service gets no `BW_SESSION` and never holds the Unlock key (ADR 0003). So the key exists in the environment only for the seconds of a pull.
+
+On demand — after a Cache window ends, before a launch — warm the Cache yourself:
+
+```console
+permint login <repo-dir>
+```
+
+The Login is gated like a session-start and holds the Unlock key only for the pull. When the Cache is missing or expired, the next Mint answers `Bitwarden cache expired — run permint login`.
+
+## Headless refresh
+
+A server that mints round the clock keeps the Cache warm on a schedule. Export a `BW_SESSION` key once, and let cron pull with it — seconds of key exposure per run:
+
+```console
+BW_SESSION=<key> permint login <repo-dir>
+```
+
+Idle Sessions are swept for you by the expire timer below.
 
 ## Install checks
 

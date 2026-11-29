@@ -29,7 +29,7 @@ nono's environment filtering can drop the five names: `allow_vars` passes only l
 
 ## What stays out
 
-- Never map in `BW_SESSION` or `XDG_RUNTIME_DIR`: the mint's environment stays host-side with `session-start`. `BW_SESSION` unlocks the vault holding the App private key.
+- Never map in `BW_SESSION` or `XDG_RUNTIME_DIR`: session-start pre-warms the Cache during its own short life, then spawns the Service without `BW_SESSION` — the Service never holds the Unlock key (ADR 0003). A Mint against a missing or expired Cache answers one line: `Bitwarden cache expired — run permint login`.
 - `~/.config/gh` stays host-side: `gh` reads `config.yml` and keeps its own login in `hosts.yml` there. `GH_CONFIG_DIR` is how the sandbox tells `gh` to look elsewhere — the default path is exactly what the sandbox denies.
 - `service.log` stays host-side: diagnostics for the human.
 
@@ -39,6 +39,7 @@ Two optional env vars, read at spawn:
 
 - `PERMINT_IDLE_KILL` — the idle window in minutes, default 15. After it, the service revokes the live token. The next fetch mints fresh.
 - `PERMINT_MINT_CAP` — the mint cap, default 50. Hitting it fails the fetch with one loud line.
+- `PERMINT_CACHE_WINDOW` — the Cache window in minutes, default 720. At its end the Service removes the Cache; the next Mint names the fix.
 
 Between fetches the service re-mints before expiry.
 
