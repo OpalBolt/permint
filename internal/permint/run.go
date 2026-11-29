@@ -119,6 +119,14 @@ func newRoot() *cobra.Command {
 		},
 	})
 	root.AddCommand(&cobra.Command{
+		Use:   "forget",
+		Short: "end the day: stop every Session and clear every Cache",
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return finish(forgetCommand(cmd.ErrOrStderr()))
+		},
+	})
+	root.AddCommand(&cobra.Command{
 		Use:   "status [<pid>]",
 		Short: "report the newest Session or one pid's, never a token value",
 		Args:  usageArgs(cobra.RangeArgs(0, 1)),
@@ -335,6 +343,35 @@ func sessionStop(pid string, stderr io.Writer) int {
 		}
 	}
 	_ = os.RemoveAll(sessionDir(pid))
+	return 0
+}
+
+// forgetCommand ends the day: every Session runs the full stop sequence
+// (revoke, kill the Service, remove the dir), then every Cache goes
+// regardless of age. Best effort: a dead Service or a missing file is
+// not an error and the exit is always 0; the Gate is repo-side, so it
+// is untouched by construction.
+func forgetCommand(stderr io.Writer) int {
+	sessions := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "permint", "sessions")
+	entries, err := os.ReadDir(sessions)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(stderr, "token: forget — %v\n", err)
+		}
+	} else {
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && info.IsDir() && isPid(e.Name()) {
+				sessionStop(e.Name(), stderr)
+			}
+		}
+	}
+	root, err := runtimeRoot()
+	if err != nil {
+		return 0 // no runtime dir: no Cache can exist
+	}
+	if err := os.RemoveAll(filepath.Join(root, "secrets")); err != nil {
+		fmt.Fprintf(stderr, "token: forget — %v\n", err)
+	}
 	return 0
 }
 

@@ -346,3 +346,127 @@ func TestStatusNewestSession(t *testing.T) {
 		t.Errorf("status stdout = %q, want the newest session's %q", stdout, want)
 	}
 }
+
+// forget ends the day: with a live Session holding a minted token and
+// Cache files on disk, forget revokes, kills the Service, removes the
+// Session dir and every Cache — no Bitwarden, the Gate's repo file
+// untouched, exit 0. The dead-Service session and the empty runtime
+// are cleaned, not failed.
+func TestForget(t *testing.T) {
+	t.Run("live session and caches", func(t *testing.T) {
+		srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+		setForgeBase(t, srv.URL)
+		repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+		callLog, rt := fakeBW(t, mintItem(t))
+		t.Setenv("BW_SESSION", fakeSessionKey)
+		t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+		t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
+
+		code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+		stopService(t, "4242")
+		if code != 0 || stderr != "" || stdout == "" {
+			t.Fatalf("session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+		}
+		grant := strings.TrimSuffix(stdout, "\n")
+		dir := sessionDir("4242")
+		child, err := readPid(filepath.Join(dir, servicePidFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitFor(2*time.Second, func() bool { return !childGone(child) })
+		// the Fetch mints: the Service holds a live token
+		t.Setenv("PERMINT_GRANT", grant)
+		code, stdout, stderr = runCLI(t, "token")
+		if code != 0 || stdout != "lgh-token\n" {
+			t.Fatalf("token: exit %d, stdout %q, stderr %q; want the minted token", code, stdout, stderr)
+		}
+		sessionToken := strings.TrimSuffix(stdout, "\n")
+		// from here on, any Bitwarden call is a sentinel failure
+		marker := bwSentinel(t)
+		// fake Cache files, one backdated and one fresh
+		secrets := filepath.Join(rt, "permint", "secrets")
+		if err := os.MkdirAll(secrets, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"github.com.params", "github.com.secret"} {
+			if err := os.WriteFile(filepath.Join(secrets, name), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		old := time.Now().Add(-48 * time.Hour)
+		if err := os.Chtimes(filepath.Join(secrets, "github.com.params"), old, old); err != nil {
+			t.Fatal(err)
+		}
+		repoFile := filepath.Join(repo, ".scratch", "projectinfo.md")
+		before, err := os.ReadFile(repoFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		code, stdout, stderr = runCLI(t, "forget")
+		if code != 0 {
+			t.Errorf("forget exit = %d, want 0 (stderr %q)", code, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("forget stdout = %q, want empty", stdout)
+		}
+		waitFor(2*time.Second, func() bool { return childGone(child) })
+		if !childGone(child) {
+			t.Errorf("service child %d survived forget", child)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("session dir after forget: %v, want gone", err)
+		}
+		if len(*got) != 2 {
+			t.Fatalf("forge requests = %d (%v), want mint + revoke", len(*got), *got)
+		}
+		revoke := (*got)[1]
+		if revoke.method != http.MethodDelete || revoke.path != "/installation/token" || revoke.auth != "Bearer "+sessionToken {
+			t.Errorf("revoke = %s %s (%s), want DELETE /installation/token with the shipped token", revoke.method, revoke.path, revoke.auth)
+		}
+		if matches, _ := filepath.Glob(filepath.Join(secrets, "*")); len(matches) != 0 {
+			t.Errorf("cache files %v after forget, want none", matches)
+		}
+		assertNoBW(t, marker)
+		if calls := bwCalls(t, callLog); len(calls) != 1 {
+			t.Errorf("bw calls = %v, want only the Mint's lookup", calls)
+		}
+		after, err := os.ReadFile(repoFile)
+		if err != nil || string(after) != string(before) {
+			t.Errorf("repo file changed: %v", err)
+		}
+	})
+	t.Run("dead service is cleaned", func(t *testing.T) {
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		dir := sessionDir("4242")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dead := filepath.Join(dir, servicePidFile)
+		if err := os.WriteFile(dead, []byte("999999999\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runCLI(t, "forget")
+		if code != 0 || stdout != "" || stderr != "" {
+			t.Errorf("forget = exit %d, stdout %q, stderr %q; want a silent exit 0", code, stdout, stderr)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("session dir after forget: %v, want gone", err)
+		}
+	})
+	t.Run("quiet empty", func(t *testing.T) {
+		t.Setenv("XDG_RUNTIME_DIR", "")
+		if code, stdout, stderr := runCLI(t, "forget"); code != 0 || stdout != "" || stderr != "" {
+			t.Errorf("forget = exit %d, stdout %q, stderr %q; want a silent exit 0", code, stdout, stderr)
+		}
+		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		if code, stdout, stderr := runCLI(t, "forget"); code != 0 || stdout != "" || stderr != "" {
+			t.Errorf("forget = exit %d, stdout %q, stderr %q; want a silent exit 0", code, stdout, stderr)
+		}
+	})
+	t.Run("arg is a usage error", func(t *testing.T) {
+		if code, _, stderr := runCLI(t, "forget", "extra"); code != 2 || !strings.Contains(stderr, "Error:") {
+			t.Errorf("forget extra = exit %d, stderr %q; want a usage error, exit 2", code, stderr)
+		}
+	})
+}
