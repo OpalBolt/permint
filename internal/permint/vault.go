@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Secret is the per-Host Minting secret: the App private key PEM and
@@ -17,10 +19,13 @@ type Secret struct {
 	InstallationID string
 }
 
-// Vault resolves the bw session key once per process and serves
+// Vault resolves the bw unlock key once per process and serves
 // LoadSecret from the per-Host Cache. The zero value is ready to use.
+// keyless forbids the interactive unlock: only BW_SESSION counts as a
+// key, so the fill path never runs bw without one.
 type Vault struct {
-	session string
+	unlockKey string
+	keyless   bool
 }
 
 // LoadSecret returns the Host's Minting secret: a warm Cache (the
@@ -33,7 +38,13 @@ func (v *Vault) LoadSecret(host string) (Secret, error) {
 	}
 	secretPath := filepath.Join(root, "secrets", host+".secret")
 	if fi, err := os.Stat(secretPath); err == nil && fi.Mode().IsRegular() {
-		return readCache(root, host)
+		if now().Sub(fi.ModTime()) <= loadCacheWindow() {
+			return readCache(root, host)
+		}
+		// expired: remove both files, secret first — the mirror of
+		// fill's order, so a crash mid-removal leaves a cold Cache
+		os.Remove(secretPath)
+		os.Remove(filepath.Join(root, "secrets", host+".params"))
 	}
 	if err := v.fill(root, host); err != nil {
 		return Secret{}, err
@@ -48,16 +59,34 @@ func (v *Vault) sessionKey() (string, error) {
 	if key := os.Getenv("BW_SESSION"); key != "" {
 		return key, nil
 	}
-	if v.session != "" {
-		return v.session, nil
+	if v.unlockKey != "" {
+		return v.unlockKey, nil
+	}
+	if v.keyless {
+		return "", fmt.Errorf("no BW_SESSION and the Vault must not unlock")
 	}
 	out, err := exec.Command("bw", "unlock", "--raw").Output()
 	key := strings.TrimSpace(string(out))
 	if err != nil || key == "" {
 		return "", fmt.Errorf("no BW_SESSION and bw unlock failed")
 	}
-	v.session = key
+	v.unlockKey = key
 	return key, nil
+}
+
+const cacheWindowDefault = 720 * time.Minute
+
+// loadCacheWindow reads PERMINT_CACHE_WINDOW — cache minutes, default
+// 720. An unparsable or non-positive value logs one line to stderr and
+// falls back to the default; an empty value reads as unset.
+func loadCacheWindow() time.Duration {
+	if v := os.Getenv("PERMINT_CACHE_WINDOW"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Minute
+		}
+		fmt.Fprintf(os.Stderr, "token: PERMINT_CACHE_WINDOW=%q is not minutes — using the default 720\n", v)
+	}
+	return cacheWindowDefault
 }
 
 // fill fetches the item from Bitwarden and writes the Cache: params

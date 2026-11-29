@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -295,5 +296,145 @@ func TestRuntimeDirUnsetFails(t *testing.T) {
 	_, err := (&Vault{}).LoadSecret("github.com")
 	if err == nil || err.Error() != "XDG_RUNTIME_DIR is not set" {
 		t.Fatalf("err = %v, want XDG_RUNTIME_DIR is not set", err)
+	}
+}
+
+// fakeNow swaps the package clock seam and restores it on cleanup.
+func fakeNow(t *testing.T, at time.Time) {
+	t.Helper()
+	old := now
+	now = func() time.Time { return at }
+	t.Cleanup(func() { now = old })
+}
+
+func shiftNow(t *testing.T, d time.Duration) {
+	t.Helper()
+	fakeNow(t, time.Now().Add(d))
+}
+
+func writeCache(t *testing.T, rt, host string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(rt, "permint", "secrets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCacheFile(cachePath(rt, host+".params"),
+		[]byte("APP_ID=1234\nINSTALLATION_ID=5678\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCacheFile(cachePath(rt, host+".secret"), []byte(wantPEM)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Cache past the window is removed (both files) and refilled on the
+// next touch; with the key already held the refill is a get only.
+func TestExpiredCacheIsRemovedAndRefilled(t *testing.T) {
+	callLog, rt := fakeBW(t, itemJSON)
+	v := &Vault{}
+	if _, err := v.LoadSecret("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	shiftNow(t, 13*time.Hour)
+	s, err := v.LoadSecret("github.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.PrivateKeyPEM != wantPEM || s.AppID != "1234" || s.InstallationID != "5678" {
+		t.Fatalf("refilled secret = %+v", s)
+	}
+	if _, err := os.Stat(cachePath(rt, "github.com.secret")); err != nil {
+		t.Fatalf("secret not refilled: %v", err)
+	}
+	if _, err := os.Stat(cachePath(rt, "github.com.params")); err != nil {
+		t.Fatalf("params not refilled: %v", err)
+	}
+	calls := bwCalls(t, callLog)
+	if want := []string{"unlock --raw", "get item permint/github.com",
+		"get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("bw calls = %v, want %v", calls, want)
+	}
+}
+
+// A Cache within the window stays warm: bw is never invoked again.
+func TestCacheWithinWindowStaysWarm(t *testing.T) {
+	callLog, _ := fakeBW(t, itemJSON)
+	v := &Vault{}
+	if _, err := v.LoadSecret("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	shiftNow(t, 11*time.Hour)
+	if _, err := v.LoadSecret("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := bwCalls(t, callLog); len(calls) != 2 {
+		t.Fatalf("bw calls = %v, want only the initial unlock and get", calls)
+	}
+}
+
+// The window knob: 1 minute shortens the window; the default is 720
+// minutes; garbage logs one line and falls back to the default.
+func TestCacheWindowKnob(t *testing.T) {
+	t.Setenv("PERMINT_CACHE_WINDOW", "")
+	if got := loadCacheWindow(); got != 720*time.Minute {
+		t.Errorf("default = %v, want 720m", got)
+	}
+	t.Setenv("PERMINT_CACHE_WINDOW", "1")
+	if got := loadCacheWindow(); got != time.Minute {
+		t.Errorf("window = %v, want 1m", got)
+	}
+	t.Setenv("PERMINT_CACHE_WINDOW", "soon")
+	if got := loadCacheWindow(); got != 720*time.Minute {
+		t.Errorf("window = %v, want the default after garbage", got)
+	}
+	shiftNow(t, 2*time.Minute)
+	callLog, _ := fakeBW(t, itemJSON)
+	t.Setenv("PERMINT_CACHE_WINDOW", "1")
+	t.Setenv("BW_SESSION", "env-session-key")
+	if _, err := (&Vault{}).LoadSecret("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	shiftNow(t, 2*time.Minute)
+	if _, err := (&Vault{}).LoadSecret("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"get item permint/github.com", "get item permint/github.com"}; !reflect.DeepEqual(bwCalls(t, callLog), want) {
+		t.Fatalf("bw calls = %v, want two gets", bwCalls(t, callLog))
+	}
+}
+
+// An expired Cache touched without a key fails fast: no bw child runs
+// and both cache files are removed, so no partial state reads as warm.
+func TestExpiredCacheKeylessFailsFast(t *testing.T) {
+	callLog, rt := fakeBW(t, itemJSON)
+	writeCache(t, rt, "github.com")
+	shiftNow(t, 13*time.Hour)
+	_, err := (&Vault{keyless: true}).LoadSecret("github.com")
+	if err == nil || !strings.Contains(err.Error(), "must not unlock") {
+		t.Fatalf("err = %v, want the expired-without-key error", err)
+	}
+	if calls := bwCalls(t, callLog); len(calls) != 0 {
+		t.Fatalf("bw calls = %v, want none", calls)
+	}
+	for _, name := range []string{"github.com.params", "github.com.secret"} {
+		if _, err := os.Stat(cachePath(rt, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s left behind: %v", name, err)
+		}
+	}
+}
+
+// A keyless Vault with BW_SESSION set still works — the env key is a
+// real key — even past the window.
+func TestKeylessWithSessionEnvStillRefills(t *testing.T) {
+	callLog, _ := fakeBW(t, itemJSON)
+	t.Setenv("BW_SESSION", "env-session-key")
+	if _, err := (&Vault{keyless: true}).LoadSecret("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	shiftNow(t, 13*time.Hour)
+	if _, err := (&Vault{keyless: true}).LoadSecret("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"get item permint/github.com", "get item permint/github.com"}; !reflect.DeepEqual(bwCalls(t, callLog), want) {
+		t.Fatalf("bw calls = %v, want two gets", bwCalls(t, callLog))
 	}
 }
