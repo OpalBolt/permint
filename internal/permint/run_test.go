@@ -1,7 +1,9 @@
 package permint
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -798,5 +800,81 @@ func TestLoginBadRepo(t *testing.T) {
 			assertOneLine(t, code, 1, stdout, stderr, line)
 			assertNoBW(t, marker)
 		})
+	}
+}
+
+// The sweep removes an aged Cache (both files) and leaves a warm one.
+func TestExpireSweepRemovesAgedKeepsWarm(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	rt := os.Getenv("XDG_RUNTIME_DIR")
+	writeCache(t, rt, "aged.example.com")
+	writeCache(t, rt, "warm.example.com")
+	if err := os.Chtimes(cachePath(rt, "aged.example.com.secret"), time.Now().Add(-13*time.Hour), time.Now().Add(-13*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// the fresh Cache stays warm; no clock shift needed past the Chtimes
+	code, stdout, stderr := runCLI(t, "_expire")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want quiet 0", code, stdout, stderr)
+	}
+	for _, name := range []string{"aged.example.com.secret", "aged.example.com.params"} {
+		if _, err := os.Stat(cachePath(rt, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s = %v, want gone", name, err)
+		}
+	}
+	for _, name := range []string{"warm.example.com.secret", "warm.example.com.params"} {
+		if _, err := os.Stat(cachePath(rt, name)); err != nil {
+			t.Errorf("%s = %v, want present", name, err)
+		}
+	}
+}
+
+// A Cache exactly at the window is still warm — strictly past it expires.
+func TestExpireSweepBoundary(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	rt := os.Getenv("XDG_RUNTIME_DIR")
+	writeCache(t, rt, "edge.example.com")
+	at := time.Now()
+	if err := os.Chtimes(cachePath(rt, "edge.example.com.secret"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	fakeNow(t, at.Add(12*time.Hour)) // the default window, exactly
+	code, stdout, stderr := runCLI(t, "_expire")
+	if code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want quiet 0", code, stdout, stderr)
+	}
+	if _, err := os.Stat(cachePath(rt, "edge.example.com.secret")); err != nil {
+		t.Errorf("cache at the window was swept: %v", err)
+	}
+}
+
+// The sweep never touches Bitwarden and ignores the Gate: no repo, only
+// the Cache dir; the sentinel bw must stay cold.
+func TestExpireSweepNoBW(t *testing.T) {
+	marker := bwSentinel(t)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	rt := os.Getenv("XDG_RUNTIME_DIR")
+	writeCache(t, rt, "github.com")
+	at := time.Now().Add(-13 * time.Hour)
+	if err := os.Chtimes(cachePath(rt, "github.com.secret"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI(t, "_expire"); code != 0 || stderr != "" {
+		t.Fatalf("exit %d, stderr %q, want quiet 0", code, stderr)
+	}
+	assertNoBW(t, marker)
+}
+
+// Nothing expired — warm Caches only, or no secrets dir at all — is a
+// quiet exit 0.
+func TestExpireSweepQuietWhenNothingExpired(t *testing.T) {
+	rt := filepath.Join(t.TempDir(), "permint")
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Dir(rt)) // no secrets dir at all
+	if code, stdout, stderr := runCLI(t, "_expire"); code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("no-dir: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	writeCache(t, rt, "warm.example.com")
+	if code, stdout, stderr := runCLI(t, "_expire"); code != 0 || stdout != "" || stderr != "" {
+		t.Fatalf("warm: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

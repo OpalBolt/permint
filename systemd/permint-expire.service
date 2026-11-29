@@ -1,0 +1,8 @@
+# The expired-Cache sweep. For a ~/go/bin install, point ExecStart at
+# that path instead — the timer pairs with whatever permint is on it.
+[Unit]
+Description=permint expired-Cache sweep
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/permint _expire

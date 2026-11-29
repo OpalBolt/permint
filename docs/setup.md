@@ -50,3 +50,17 @@ sessions/<pid>/   grant.sock, service.pid, service.log
 ```
 
 No file ever holds a token: the service keeps it in memory.
+
+## The expire timer
+
+Aged Caches can be swept for you instead of waiting for the next mint. Copy `systemd/permint-expire.service` and `systemd/permint-expire.timer` into `~/.config/systemd/user/`, then:
+
+```console
+systemctl --user enable --now permint-expire.timer
+```
+
+On a headless server, so the timer runs with nobody logged in:
+
+```console
+loginctl enable-linger <user>
+```

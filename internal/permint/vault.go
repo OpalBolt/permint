@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,10 +56,18 @@ var errKeylessCold = errors.New("no BW_SESSION and the Vault must not unlock")
 
 // removeCache unlinks the Host's Cache files — secret first, then
 // params, the mirror of fill's order, so a crash mid-removal leaves a
-// cold Cache. Unlink only: never a Bitwarden call.
-func removeCache(root, host string) {
-	os.Remove(filepath.Join(root, "secrets", host+".secret"))
-	os.Remove(filepath.Join(root, "secrets", host+".params"))
+// cold Cache. Unlink only: never a Bitwarden call. The error is for the
+// sweep's stderr line; the cold-path caller ignores it (best effort).
+func removeCache(root, host string) error {
+	err := os.Remove(filepath.Join(root, "secrets", host+".secret"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	err = os.Remove(filepath.Join(root, "secrets", host+".params"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // sessionKey returns BW_SESSION from the environment when set;

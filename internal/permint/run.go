@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -188,6 +189,15 @@ func newRoot() *cobra.Command {
 		Args:   usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return finish(credentialHelper(args[0], cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()))
+		},
+	})
+	root.AddCommand(&cobra.Command{
+		Use:    "_expire",
+		Short:  "the expired-Cache sweep, run by the systemd user timer",
+		Hidden: true, // internal, absent from the usage text
+		Args:   usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return finish(expireCommand(cmd.ErrOrStderr()))
 		},
 	})
 	return root
@@ -427,6 +437,43 @@ func loginCommand(repo string, stderr io.Writer) int {
 	if _, err := (&Vault{}).LoadSecret(host); err != nil { // spill: login keeps its own vault; mintVault is the Service's (keyless)
 		fmt.Fprintf(stderr, "token: login — %s\n", err)
 		return 1
+	}
+	return 0
+}
+
+// expireCommand sweeps every expired Cache: for each .secret in the
+// Cache dir past its window, removeCache drops both files. Best effort
+// and silent — no Gate, no Bitwarden, no Vault; nothing expired or no
+// Cache dir is a quiet exit 0, an I/O failure is one stderr line.
+func expireCommand(stderr io.Writer) int {
+	root, err := runtimeRoot()
+	if err != nil {
+		return 0 // no runtime dir: no Cache can exist
+	}
+	secrets := filepath.Join(root, "secrets")
+	entries, err := os.ReadDir(secrets)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(stderr, "token: expire — %v\n", err)
+		}
+		return 0
+	}
+	window := loadCacheWindow()
+	for _, e := range entries {
+		host, ok := strings.CutSuffix(e.Name(), ".secret")
+		if !ok {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			fmt.Fprintf(stderr, "token: expire — %v\n", err)
+			continue
+		}
+		if now().Sub(info.ModTime()) > window { // the same check as LoadSecret
+			if err := removeCache(root, host); err != nil {
+				fmt.Fprintf(stderr, "token: expire — %v\n", err)
+			}
+		}
 	}
 	return 0
 }
