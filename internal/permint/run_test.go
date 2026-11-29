@@ -227,12 +227,12 @@ func TestSessionStartSpawnsService(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "expiry")); !os.IsNotExist(err) {
 		t.Errorf("expiry file written at launch: %v", err)
 	}
-	// no Mint, no vault before the first Fetch
+	// no Mint before the first Fetch; the pre-warm did pull the Cache
 	if len(*got) != 0 {
 		t.Errorf("forge requests = %d, want 0 before the first Fetch", len(*got))
 	}
-	if calls := bwCalls(t, callLog); len(calls) != 0 {
-		t.Errorf("bw calls = %v, want none before the first Fetch", calls)
+	if calls := bwCalls(t, callLog); len(calls) != 1 || calls[0] != "get item permint/github.com" {
+		t.Errorf("bw calls = %v, want exactly the pre-warm's one get", calls)
 	}
 	// the pid file is 0600 and names a live child on /dev/null + the log
 	pidPath := filepath.Join(dir, servicePidFile)
@@ -284,6 +284,134 @@ func TestSessionStartSpawnsService(t *testing.T) {
 // Service before the new one takes the Grant — no orphan serves a dead
 // Session: the pid file names the new child, the old one is gone, and
 // a Fetch through the Grant answers.
+// childEnv reads the child's environment from /proc, split on NUL —
+// the same proc reads childGone uses.
+func childEnv(t *testing.T, pid int) []string {
+	t.Helper()
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		t.Fatalf("cannot read the child's environ: %v", err)
+	}
+	var env []string
+	for _, e := range strings.Split(string(data), "\x00") {
+		if e != "" {
+			env = append(env, e)
+		}
+	}
+	return env
+}
+
+// The spawned Service's environment carries no BW_SESSION — the Service
+// never holds the key — while the parent's pre-warm did use it.
+func TestSessionStartScrubbsBWSession(t *testing.T) {
+	srv, _ := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	callLog, _ := fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	stopService(t, "4242")
+	if code != 0 || stderr != "" || stdout == "" {
+		t.Fatalf("session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+	}
+	child, err := readPid(filepath.Join(sessionDir("4242"), servicePidFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(2*time.Second, func() bool { return !childGone(child) })
+	if childGone(child) {
+		t.Fatalf("service child %d is not alive", child)
+	}
+	for _, e := range childEnv(t, child) {
+		if strings.HasPrefix(e, "BW_SESSION=") {
+			t.Errorf("child env has %q — the Service must never hold the key", e)
+		}
+	}
+	calls := bwCalls(t, callLog)
+	if len(calls) != 1 || calls[0] != "get item permint/github.com" {
+		t.Errorf("bw calls = %v, want the pre-warm's one get", calls)
+	}
+}
+
+// Cold Cache + a key: session-start warms the Cache before the Service
+// runs, prints the Grant, and the first Fetch Mints from the warm Cache
+// — the call log holds only the pre-warm's get, never an unlock, and
+// the Service never touches bw.
+func TestSessionStartPreWarmsCache(t *testing.T) {
+	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour).Truncate(time.Second).UTC()))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	callLog, rt := fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
+	t.Setenv("SCM_TOKEN_TEST_FORGE", srv.URL)
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	stopService(t, "4242")
+	if code != 0 || stderr != "" || stdout == "" {
+		t.Fatalf("session-start: exit %d, stdout %q, stderr %q; want a clean grant", code, stdout, stderr)
+	}
+	// the Cache is warm before any Fetch
+	for _, name := range []string{"github.com.secret", "github.com.params"} {
+		if _, err := os.Stat(filepath.Join(rt, "permint", "secrets", name)); err != nil {
+			t.Errorf("no %s after session-start: %v", name, err)
+		}
+	}
+	grant := strings.TrimSuffix(stdout, "\n")
+	t.Setenv("PERMINT_GRANT", grant)
+	code, stdout, stderr = runCLI(t, "token")
+	if code != 0 || stderr != "" || stdout != "lgh-token\n" {
+		t.Errorf("token = exit %d, stdout %q, stderr %q; want the minted token", code, stdout, stderr)
+	}
+	if len(*got) != 1 {
+		t.Errorf("forge requests = %d, want 1 — the Mint came from the warm Cache", len(*got))
+	}
+	calls := bwCalls(t, callLog)
+	if want := []string{"get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
+		t.Errorf("bw calls = %v, want exactly %v — the Service never unlocks", calls, want)
+	}
+}
+
+// Cold Cache, no key, no TTY — the fake bw's unlock failure IS the
+// no-TTY signal: one fix line, exit 0, nothing on stdout, no Service.
+func TestSessionStartColdNoKeyTokenless(t *testing.T) {
+	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour)))
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	_, rt := fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", "")
+	t.Setenv("BW_FAKE_UNLOCK_FAIL", "1")
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	assertOneLine(t, code, 0, stdout, stderr,
+		"token: session-start — the Cache is cold and there is no Unlock key — run permint login")
+	if _, err := os.Stat(filepath.Join(rt, "permint", "sessions", "4242", servicePidFile)); !os.IsNotExist(err) {
+		t.Errorf("service pid file after a failed pre-warm: %v, want none", err)
+	}
+	if len(*got) != 0 {
+		t.Errorf("forge requests = %d, want 0", len(*got))
+	}
+}
+
+// A bw lookup failure at the pre-warm is the same tokenless launch:
+// one fix line, exit 0, no Service.
+func TestSessionStartPreWarmLookupFailTokenless(t *testing.T) {
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	_, rt := fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
+	t.Setenv("BW_FAKE_LOOKUP_FAIL", "1")
+
+	code, stdout, stderr := runCLI(t, "session-start", "4242", repo)
+	assertOneLine(t, code, 0, stdout, stderr,
+		"token: session-start — the Cache is cold and there is no Unlock key — run permint login")
+	if _, err := os.Stat(filepath.Join(rt, "permint", "sessions", "4242", servicePidFile)); !os.IsNotExist(err) {
+		t.Errorf("service pid file after a failed pre-warm: %v, want none", err)
+	}
+}
+
 func TestSessionStartSamePidRestarts(t *testing.T) {
 	srv, got := mintServer(t, http.StatusCreated, mintBody(time.Now().Add(time.Hour).Truncate(time.Second).UTC()))
 	setForgeBase(t, srv.URL)
@@ -411,7 +539,6 @@ func TestTokenFetchFailedMint(t *testing.T) {
 			`{"message":"The repository was not found or is not accessible to the installation."}`, nil},
 		{"corrupted expiry", http.StatusCreated, `{"token":"t","expires_at":"not-a-timestamp"}`, nil},
 		{"missing expiry", http.StatusCreated, `{"token":"t"}`, nil},
-		{"bw lookup fails", http.StatusCreated, `{"token":"t"}`, func(t *testing.T) { t.Setenv("BW_FAKE_LOOKUP_FAIL", "1") }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -556,8 +683,8 @@ func TestAIUsageGuide(t *testing.T) {
 }
 
 // resetVault gives login a fresh Vault: mintVault is shared across
-// the test binary, and a cached unlock key from another test would
-// skip bw unlock.
+// the test binary, and a keyless flag from another test would change
+// login's pull.
 func resetVault(t *testing.T) {
 	t.Helper()
 	old := mintVault

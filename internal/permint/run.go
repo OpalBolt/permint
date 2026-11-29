@@ -216,8 +216,10 @@ var (
 )
 
 // sessionStart is the launch path: the pid guard, the Gate, the runtime
-// layout, then the detached Service — never a Mint, never Bitwarden; the
-// first Fetch does that. Every closed path is one stderr line and a
+// layout, the Cache pre-warm, then the detached Service — never a Mint;
+// the first Fetch mints from the warm Cache. The pre-warm is the same
+// LoadSecret login uses, so a Service is never born cold; the spawned
+// child gets no BW_SESSION. Every closed path is one stderr line and a
 // tokenless launch — exit 0, nothing on stdout, no Service. So is a
 // spawn or socket that never comes up: v1's exit-1 mint failure at
 // launch is dropped, Mint failures surface at Fetch time.
@@ -227,13 +229,22 @@ func sessionStart(pid, repo string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	// the Gate check derives Host and Repo scope once at launch; the
-	// Service re-derives both from the repo at every Mint, so they are
-	// dropped here
-	if _, _, reason, open := gate(repo); !open {
+	// Service re-derives both from the repo at every Mint, so only the
+	// Host survives — the pre-warm needs it
+	host, _, reason, open := gate(repo)
+	if !open {
 		fmt.Fprintf(stderr, "token: gate closed — %s\n", reason)
 		return 0
 	}
 	if !createRuntime(pid, stderr) {
+		return 0
+	}
+	// pre-warm: the same LoadSecret login uses — BW_SESSION or one TTY
+	// unlock, inside session-start's short life. A failed pre-warm is a
+	// tokenless launch: one fix line, exit 0, no Service. The line is
+	// fixed — the fix is the same whatever the bw failure was.
+	if _, err := (&Vault{}).LoadSecret(host); err != nil {
+		fmt.Fprintln(stderr, "token: session-start — the Cache is cold and there is no Unlock key — run permint login")
 		return 0
 	}
 	grant := grantSocket(pid)

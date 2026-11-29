@@ -20,13 +20,11 @@ type Secret struct {
 	InstallationID string
 }
 
-// Vault resolves the bw unlock key once per process and serves
-// LoadSecret from the per-Host Cache. The zero value is ready to use.
-// keyless forbids the interactive unlock: only BW_SESSION counts as a
-// key, so the fill path never runs bw without one.
+// Vault serves LoadSecret from the per-Host Cache. The zero value is
+// ready to use. keyless forbids the interactive unlock: only BW_SESSION
+// counts as a key, so the fill path never runs bw without one.
 type Vault struct {
-	unlockKey string
-	keyless   bool
+	keyless bool
 }
 
 // LoadSecret returns the Host's Minting secret: a warm Cache (the
@@ -64,14 +62,12 @@ func removeCache(root, host string) {
 }
 
 // sessionKey returns BW_SESSION from the environment when set;
-// otherwise it runs ONE `bw unlock --raw` and keeps the key for the
-// process, so later mints never unlock again.
+// otherwise it runs ONE `bw unlock --raw` — the key dies with the
+// call, so a later cold fill unlocks again. The Service is keyless and
+// never reaches the unlock.
 func (v *Vault) sessionKey() (string, error) {
 	if key := os.Getenv("BW_SESSION"); key != "" {
 		return key, nil
-	}
-	if v.unlockKey != "" {
-		return v.unlockKey, nil
 	}
 	if v.keyless {
 		return "", errKeylessCold
@@ -81,7 +77,6 @@ func (v *Vault) sessionKey() (string, error) {
 	if err != nil || key == "" {
 		return "", fmt.Errorf("no BW_SESSION and bw unlock failed")
 	}
-	v.unlockKey = key
 	return key, nil
 }
 

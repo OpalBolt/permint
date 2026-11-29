@@ -625,6 +625,15 @@ func serviceStart(pid, repo string) error {
 		return err
 	}
 	cmd := exec.Command(exe, "_service", pid, repo)
+	// the child never holds the key (ADR 0003): one filter, everything
+	// else is inherited
+	var env []string
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "BW_SESSION=") {
+			env = append(env, e)
+		}
+	}
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // own session: outlives the launcher, off the TTY
 	// cmd.Stdin stays nil: os/exec reads /dev/null for the child.
 	cmd.Stdout = logFile

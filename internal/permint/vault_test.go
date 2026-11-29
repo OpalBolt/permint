@@ -281,11 +281,11 @@ func TestPartialWriteHeals(t *testing.T) {
 	if _, err := os.Stat(cachePath(rt, "github.com.secret")); err != nil {
 		t.Fatalf("secret not refilled: %v", err)
 	}
-	// the heal re-runs `bw get item`; the session key is already held
-	// for the process, so unlock does not run twice
+	// spill: unlockKey removal (session-start slice) — the heal re-runs
+	// `bw get item` and the key is not cached, so unlock runs twice
 	calls := bwCalls(t, callLog)
 	if want := []string{"unlock --raw", "get item permint/github.com",
-		"get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
+		"unlock --raw", "get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("bw calls = %v, want %v", calls, want)
 	}
 }
@@ -327,7 +327,7 @@ func writeCache(t *testing.T, rt, host string) {
 }
 
 // A Cache past the window is removed (both files) and refilled on the
-// next touch; with the key already held the refill is a get only.
+// next touch; the key is not cached, so the refill unlocks again.
 func TestExpiredCacheIsRemovedAndRefilled(t *testing.T) {
 	callLog, rt := fakeBW(t, itemJSON)
 	v := &Vault{}
@@ -348,9 +348,11 @@ func TestExpiredCacheIsRemovedAndRefilled(t *testing.T) {
 	if _, err := os.Stat(cachePath(rt, "github.com.params")); err != nil {
 		t.Fatalf("params not refilled: %v", err)
 	}
+	// spill: unlockKey removal (session-start slice) — the refill runs
+	// its own unlock
 	calls := bwCalls(t, callLog)
 	if want := []string{"unlock --raw", "get item permint/github.com",
-		"get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
+		"unlock --raw", "get item permint/github.com"}; !reflect.DeepEqual(calls, want) {
 		t.Fatalf("bw calls = %v, want %v", calls, want)
 	}
 }

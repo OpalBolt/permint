@@ -156,12 +156,13 @@ func TestGateClosedBuildsNoLayout(t *testing.T) {
 	}
 }
 
-// spill: session-start no longer mints (slice 01) — an open Gate now
-// spawns the Service and exits quietly; the sentinel bw proves the
-// launch never opens the vault.
+// spill: pre-warm (session-start slice) — an open Gate now warms the
+// Cache before the spawn, so the launch needs a bw that answers: the
+// fake bw's one get is the pre-warm, and the launch stays quiet.
 func TestGateOpen(t *testing.T) {
-	marker := bwSentinel(t)
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey)
 	// the sentinel keeps the spawned test child faithful to the tool
 	t.Setenv("SCM_TOKEN_TEST_CHILD", "1")
 	for _, origin := range []string{"https://github.com/o/r.git", "git@github.com:o/r.git"} {
@@ -178,7 +179,6 @@ func TestGateOpen(t *testing.T) {
 			if matches, _ := filepath.Glob(filepath.Join(sessionDir("4242"), "*.token")); len(matches) != 0 {
 				t.Errorf("token files %v at launch, want none — an open Gate never mints", matches)
 			}
-			assertNoBW(t, marker)
 		})
 	}
 }
