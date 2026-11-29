@@ -89,8 +89,8 @@ func (s *service) fetch() (string, error) {
 	case s.wake <- struct{}{}:
 	default:
 	}
-	if s.token != "" {
-		return s.token, nil
+	if s.token != "" && s.expiry.After(now()) {
+		return s.token, nil // the live token serves only TO its Expiry
 	}
 	// the cap bounds every Mint; a Fetch a live token already
 	// satisfies never reaches it
@@ -103,6 +103,9 @@ func (s *service) fetch() (string, error) {
 	}
 	token, expiry, err := mintForge.Mint(context.Background(), host, slug)
 	if err != nil {
+		if errors.Is(err, errKeylessCold) {
+			err = errors.New("Bitwarden cache expired — run permint login")
+		}
 		return "", err
 	}
 	s.host, s.token, s.expiry = host, token, expiry
@@ -152,7 +155,8 @@ func (s *service) revokeIfLive() error {
 
 // remint replaces the live token before its Expiry — the v1 Refresher's
 // job, absorbed into the monitor. The cap bounds it like a Fetch; a
-// refusal or a failed Mint keeps the old token serving, logs the one
+// refusal or a failed Mint keeps the old token serving TO its Expiry,
+// logs the one
 // line, and is not retried: the next Fetch after the idle-kill mints
 // fresh. A re-Mint never resets the idle clock — only a Fetch does.
 func (s *service) remint() {
@@ -183,8 +187,43 @@ func (s *service) remint() {
 	s.remintFailed = false
 }
 
-// monitor owns the live token's clock: it wakes at the earlier of the
-// idle deadline and the re-Mint deadline and runs that one action;
+// cacheDeadline is the monitor's third deadline: when the Cache
+// window ends for the live token's Host — the Cache file's mtime plus
+// the window. A missing secret file contributes no deadline. os.Stat
+// is cheap and stated under the lock; no git or bw exec in the loop.
+func (s *service) cacheDeadline() (time.Time, bool) {
+	if s.host == "" {
+		return time.Time{}, false
+	}
+	root, err := runtimeRoot()
+	if err != nil {
+		return time.Time{}, false
+	}
+	fi, err := os.Stat(filepath.Join(root, "secrets", s.host+".secret"))
+	if err != nil || !fi.Mode().IsRegular() {
+		return time.Time{}, false
+	}
+	return fi.ModTime().Add(loadCacheWindow()), true
+}
+
+// dropCache is the monitor's Cache-window fire: unlink only, no
+// Bitwarden call — the live token keeps serving, and the re-Mint
+// fails at its own time.
+func (s *service) dropCache() {
+	s.mu.Lock()
+	host := s.host
+	s.mu.Unlock()
+	if host == "" {
+		return
+	}
+	if root, err := runtimeRoot(); err == nil {
+		removeCache(root, host)
+	}
+}
+
+// monitor owns the live token's clock: it wakes at the earliest of the
+// idle deadline, the re-Mint deadline and the Cache-window end and
+// runs that one action;
 // once the idle-kill has fired there is no deadline, and it parks
 // until the next Fetch pings. A Fetch mid-sleep moves the idle
 // deadline, so the action re-checks both deadlines after the wake and
@@ -199,11 +238,14 @@ func (s *service) monitor() {
 			<-s.wake // no deadline without a live token
 			continue
 		}
-		idle, at := true, s.lastFetch.Add(s.idleKill)
+		idle, cache, at := true, false, s.lastFetch.Add(s.idleKill)
 		if !s.remintFailed {
 			if remintAt := s.expiry.Add(-remintMargin); remintAt.Before(at) {
-				idle, at = false, remintAt
+				idle, cache, at = false, false, remintAt
 			}
+		}
+		if cacheAt, ok := s.cacheDeadline(); ok && cacheAt.Before(at) {
+			idle, cache, at = false, true, cacheAt
 		}
 		delay := at.Sub(now())
 		if delay < wakeFloor {
@@ -214,14 +256,20 @@ func (s *service) monitor() {
 		s.mu.Lock()
 		idleDue := s.token != "" && !s.lastFetch.Add(s.idleKill).After(now())
 		remintDue := s.token != "" && !s.remintFailed && !s.expiry.Add(-remintMargin).After(now())
+		cacheDue := false
+		if cacheAt, ok := s.cacheDeadline(); ok {
+			cacheDue = !cacheAt.After(now())
+		}
 		s.mu.Unlock()
 		// the earlier deadline was the one slept for; the re-check keeps
 		// a Fetch that moved the idle deadline from firing it early, and
 		// revokeIfIdle re-verifies under its own lock
 		if idle && idleDue {
 			s.revokeIfIdle()
-		} else if !idle && remintDue {
+		} else if !idle && !cache && remintDue {
 			s.remint()
+		} else if !idle && cache && cacheDue {
+			s.dropCache()
 		}
 	}
 }

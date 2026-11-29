@@ -20,6 +20,7 @@ func happyMint(t *testing.T) (got *[]capturedRequest) {
 	setForgeBase(t, srv.URL)
 	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
 	fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", fakeSessionKey) // spill: the Service's vault is keyless; the cold fill needs a session key
 	grant, _ := serveTemp(t, repo)
 	t.Setenv("PERMINT_GRANT", grant)
 	return got

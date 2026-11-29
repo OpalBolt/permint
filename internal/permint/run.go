@@ -211,7 +211,7 @@ func isPid(pid string) bool {
 // once per Session. mintForge is the Forge it mints through; tests
 // swap baseURL for an httptest server.
 var (
-	mintVault Vault
+	mintVault = Vault{keyless: true}
 	mintForge = &githubForge{vault: &mintVault}
 )
 
@@ -413,7 +413,7 @@ func loginCommand(repo string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "token: login — %s\n", err)
 		return 1
 	}
-	if _, err := (&mintVault).LoadSecret(host); err != nil {
+	if _, err := (&Vault{}).LoadSecret(host); err != nil { // spill: login keeps its own vault; mintVault is the Service's (keyless)
 		fmt.Fprintf(stderr, "token: login — %s\n", err)
 		return 1
 	}

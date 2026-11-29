@@ -2,6 +2,7 @@ package permint
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -41,15 +42,25 @@ func (v *Vault) LoadSecret(host string) (Secret, error) {
 		if now().Sub(fi.ModTime()) <= loadCacheWindow() {
 			return readCache(root, host)
 		}
-		// expired: remove both files, secret first — the mirror of
-		// fill's order, so a crash mid-removal leaves a cold Cache
-		os.Remove(secretPath)
-		os.Remove(filepath.Join(root, "secrets", host+".params"))
+		removeCache(root, host)
 	}
 	if err := v.fill(root, host); err != nil {
 		return Secret{}, err
 	}
 	return readCache(root, host)
+}
+
+// errKeylessCold is the keyless Vault's cold-Cache signal: no
+// BW_SESSION and no permission to unlock. errors.Is-able, so the
+// Service maps it to the one fix line.
+var errKeylessCold = errors.New("no BW_SESSION and the Vault must not unlock")
+
+// removeCache unlinks the Host's Cache files — secret first, then
+// params, the mirror of fill's order, so a crash mid-removal leaves a
+// cold Cache. Unlink only: never a Bitwarden call.
+func removeCache(root, host string) {
+	os.Remove(filepath.Join(root, "secrets", host+".secret"))
+	os.Remove(filepath.Join(root, "secrets", host+".params"))
 }
 
 // sessionKey returns BW_SESSION from the environment when set;
@@ -63,7 +74,7 @@ func (v *Vault) sessionKey() (string, error) {
 		return v.unlockKey, nil
 	}
 	if v.keyless {
-		return "", fmt.Errorf("no BW_SESSION and the Vault must not unlock")
+		return "", errKeylessCold
 	}
 	out, err := exec.Command("bw", "unlock", "--raw").Output()
 	key := strings.TrimSpace(string(out))

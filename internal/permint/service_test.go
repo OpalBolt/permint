@@ -790,3 +790,104 @@ func TestLifecycleEnvParsing(t *testing.T) {
 		t.Errorf("garbage logged %d lines (%q), want one per var", n, buf.String())
 	}
 }
+
+// The Cache window: with a one-minute window the monitor wakes at the
+// window end and unlinks the Cache (never a bw call); the live token
+// keeps serving Fetches to its Expiry, a Fetch past the Expiry answers
+// the one-line fix and exits 1, and after the Cache is re-warmed the
+// next Fetch Mints fresh and the Session continues.
+func TestServiceCacheWindowUnlinkThenFixLine(t *testing.T) {
+	srv := seqServer(t, func(n int) (int, string) {
+		// the fake clock mints the Expiry: 700s out, so the re-Mint
+		// deadline (−600s) sits 100s ahead of every Mint
+		return http.StatusCreated, fmt.Sprintf(`{"token":"lgh-token-%d","expires_at":%q}`,
+			n, now().Add(700*time.Second).Format(time.RFC3339))
+	})
+	setForgeBase(t, srv.URL)
+	repo := fixtureRepo(t, "token source: permint", "https://github.com/o/r.git")
+	callLog, rt := fakeBW(t, mintItem(t))
+	t.Setenv("BW_SESSION", "") // keyless the whole test: no bw call can ever happen
+	t.Setenv("PERMINT_CACHE_WINDOW", "1")
+	t.Setenv("PERMINT_IDLE_KILL", "60") // the idle deadline stays far away
+	step := stepClock(t)
+	sock, log := serveTemp(t, repo)
+
+	// writeCache warms the cache; the fake PEM it writes cannot mint,
+	// so the secret file is rewritten with a real key
+	warmCache := func() {
+		writeCache(t, rt, "github.com")
+		path := cachePath(rt, "github.com.secret")
+		if err := os.WriteFile(path, []byte(mintKeyPEM(t)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// the fake clock may sit far ahead of the wall clock: stamp the
+		// mtime with the fake now, so the window reads fresh
+		if err := os.Chtimes(path, now(), now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warmCache()
+	if token, err := fetchToken(sock); err != nil || token != "lgh-token-1" {
+		t.Fatalf("first fetch = %q, %v; want the mint over the warm cache", token, err)
+	}
+	if calls := bwCalls(t, callLog); len(calls) != 0 {
+		t.Errorf("bw calls = %v, want none — the Service never runs bw", calls)
+	}
+	// the window end is the monitor's earliest deadline: the Cache is
+	// unlinked while the Session lives
+	step()
+	var gone bool
+	waitFor(2*time.Second, func() bool {
+		_, err := os.Stat(cachePath(rt, "github.com.secret"))
+		gone = err != nil
+		return gone
+	})
+	if !gone {
+		t.Fatalf("cache secret still present after the window step")
+	}
+	if _, err := os.Stat(cachePath(rt, "github.com.params")); !os.IsNotExist(err) {
+		t.Errorf("cache params still present after the window step: %v", err)
+	}
+	// between the window end and the Expiry the live token keeps
+	// serving: same token, no new forge call
+	if token, err := fetchToken(sock); err != nil || token != "lgh-token-1" {
+		t.Errorf("fetch after the window end = %q, %v; want the live token", token, err)
+	}
+	// the re-Mint deadline: it fails on the cold cache — one line — and
+	// the old token keeps serving
+	step()
+	var remintFailedLogged bool
+	waitFor(2*time.Second, func() bool {
+		remintFailedLogged = strings.Contains(log.String(), "token: re-mint failed")
+		return remintFailedLogged
+	})
+	if !remintFailedLogged {
+		t.Errorf("service log = %q, want the failed re-Mint line", log.String())
+	}
+	if token, err := fetchToken(sock); err != nil || token != "lgh-token-1" {
+		t.Errorf("fetch after the failed re-Mint = %q, %v; want the old token still serving", token, err)
+	}
+	// the monitor parks on the idle deadline; the step carries the clock
+	// past the Expiry (the re-check reschedules, no revoke fires)
+	step()
+	if reply := rawFetch(t, sock, "FETCH"); reply != "ERR Bitwarden cache expired — run permint login\n" {
+		t.Errorf("fetch past the Expiry = %q, want the one-line fix", reply)
+	}
+	if calls := bwCalls(t, callLog); len(calls) != 0 {
+		t.Errorf("bw calls = %v, want none across every phase", calls)
+	}
+	t.Setenv("PERMINT_GRANT", sock)
+	code, stdout, stderr := runCLI(t, "token")
+	assertOneLine(t, code, 1, stdout, stderr, "token: fetch — Bitwarden cache expired — run permint login")
+	// re-warm the Cache: the next Fetch Mints fresh and the Session continues
+	warmCache()
+	if token, err := fetchToken(sock); err != nil || token != "lgh-token-2" {
+		t.Errorf("fetch after the re-warm = %q, %v; want the fresh mint", token, err)
+	}
+	if rep, err := sendStatus(sock); err != nil || !rep.live || rep.mints != 2 {
+		t.Errorf("status = %+v, %v; want live with two Mints", rep, err)
+	}
+	if calls := bwCalls(t, callLog); len(calls) != 0 {
+		t.Errorf("bw calls = %v, want none even after the re-warm", calls)
+	}
+}
