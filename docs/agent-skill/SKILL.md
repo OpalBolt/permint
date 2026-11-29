@@ -37,6 +37,9 @@ it on stdout, fresh at each call.
 ## Reference
 
 - `permint status` — Session state: time left on the token, mint count.
+- **`gh` config**: leave `GH_CONFIG_DIR` as the Launcher set it. It
+  points `gh` at a scratch dir on purpose — `~/.config/gh` holds the
+  host's own login and stays out of reach.
 - **Repo scope**: the token reaches exactly one repo — the one this
   Session was opened for. Any other repo fails.
 - The token is short-lived: it dies on idle or at session end; the next

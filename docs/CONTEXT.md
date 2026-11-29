@@ -85,9 +85,9 @@ _Avoid_: wrapper, runner
 **Sandbox contract**:
 What a Launcher implements so a sandboxed agent can use its Grant:
 export `PERMINT_GRANT`, keep it visible past the sandbox's environment
-filtering, connect on the Grant socket alone, and wire git's
-credential helper through the environment. nono is the reference
-example.
+filtering, connect on the Grant socket alone, wire git's credential
+helper through the environment, and point `gh` at a config dir inside
+the sandbox with `GH_CONFIG_DIR`. nono is the reference example.
 _Avoid_: integration, wiring
 
 **Grant**:
