@@ -35,7 +35,7 @@ nono's environment filtering can drop the five names: `allow_vars` passes only l
 
 ## Service settings
 
-Two optional env vars, read at spawn:
+Three optional env vars, read at spawn:
 
 - `PERMINT_IDLE_KILL` — the idle window in minutes, default 15. After it, the service revokes the live token. The next fetch mints fresh.
 - `PERMINT_MINT_CAP` — the mint cap, default 50. Hitting it fails the fetch with one loud line.

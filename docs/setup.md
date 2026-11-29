@@ -39,7 +39,7 @@ A server that mints round the clock keeps the Cache warm on a schedule. Export a
 BW_SESSION=<key> permint login <repo-dir>
 ```
 
-Idle Sessions are swept for you by the expire timer below.
+Aged Caches are swept for you by the expire timer below.
 
 ## Install checks
 
