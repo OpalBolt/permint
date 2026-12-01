@@ -23,6 +23,8 @@ Point the repo's origin remote at `github.com` and set `token source: permint` i
 
 Nothing else rides the launch environment. `session-start` pre-warms the Cache itself, pulling from Bitwarden inside its own short life; the spawned Service gets no `BW_SESSION` and never holds the Unlock key (ADR 0003). So the key exists in the environment only for the seconds of a pull.
 
+Without `BW_SESSION`, the pull is one `bw unlock`: Bitwarden asks for your master password at the launch. Redirected stdin gets no prompt and the launch goes tokenless — one line, `run permint login`, exit 0.
+
 On demand — after a Cache window ends, before a launch — warm the Cache yourself:
 
 ```console

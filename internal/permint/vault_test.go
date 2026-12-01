@@ -22,6 +22,7 @@ case "$1" in
 unlock)
 	if [ -n "${BW_FAKE_UNLOCK_FAIL:-}" ]; then exit 1; fi
 	if [ -n "${BW_FAKE_UNLOCK_EMPTY:-}" ]; then exit 0; fi
+	if [ -n "${BW_UNLOCK_STDIN_LOG:-}" ]; then read -r line; printf '%s\n' "$line" >"$BW_UNLOCK_STDIN_LOG"; fi
 	printf '%s\n' ` + fakeSessionKey + `
 	;;
 get)
@@ -144,6 +145,38 @@ func TestLoadSecretWithSessionEnvSkipsUnlock(t *testing.T) {
 		t.Fatalf("secret = %q, want %q", secret, wantPEM)
 	}
 	assertModes(t, rt)
+}
+
+// bw asks for the master password on stdin: the unlock child must read
+// this process's stdin, not exec's default /dev/null, or the prompt
+// never reaches the terminal.
+func TestUnlockReadsThePasswordFromStdin(t *testing.T) {
+	callLog, _ := fakeBW(t, itemJSON)
+	stdinLog := filepath.Join(filepath.Dir(callLog), "unlock.stdin")
+	t.Setenv("BW_UNLOCK_STDIN_LOG", stdinLog)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old })
+	if _, err := w.WriteString("hunter2\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Vault{}).LoadSecret("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(stdinLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "hunter2\n"; string(got) != want {
+		t.Fatalf("bw unlock read %q, want %q — the prompt cannot reach the terminal", got, want)
+	}
 }
 
 // BW_SESSION unset: exactly one unlock on the first mint; a warm Cache

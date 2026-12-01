@@ -81,7 +81,13 @@ func (v *Vault) sessionKey() (string, error) {
 	if v.keyless {
 		return "", errKeylessCold
 	}
-	out, err := exec.Command("bw", "unlock", "--raw").Output()
+	cmd := exec.Command("bw", "unlock", "--raw")
+	// bw asks for the master password on stderr and reads it from
+	// stdin, so the child needs both from this process: inherited from
+	// exec's defaults, stdin is /dev/null and the prompt dies unseen.
+	cmd.Stdin = os.Stdin
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
 	key := strings.TrimSpace(string(out))
 	if err != nil || key == "" {
 		return "", fmt.Errorf("no BW_SESSION and bw unlock failed")
