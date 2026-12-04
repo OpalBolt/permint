@@ -66,6 +66,7 @@ $ permint session-stop 4021937
 ## Docs
 
 - [setup](docs/setup.md) — once per machine: GitHub App, Bitwarden item, repo enrollment.
+- [architecture](docs/architecture.md) — how it runs: the Service, the paths, the boundaries.
 - [launcher](docs/launcher.md) — the sandbox contract and its verification.
 - [agent skill](docs/agent-skill/SKILL.md) — how a sandboxed agent fetches and uses the token.
 - [glossary](docs/CONTEXT.md) — the shared language.
